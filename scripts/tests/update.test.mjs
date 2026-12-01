@@ -604,35 +604,59 @@ test('fan-out: a Sterling source tree with agy set up and a 30 KB AGENTS.md gets
   }
 });
 
-test('fan-out: a registered path that is a file, and a project whose size probe fails (EACCES), neither stop the fan-out nor change an outcome; later projects are still retired', async (t) => {
-  if (process.getuid?.() === 0) return t.skip('root reads through a mode-000 directory');
+const agySetUp = (dir) => {
+  mkdirSync(join(dir, '.agents', 'agents', 'conductor'), { recursive: true });
+  writeFileSync(join(dir, '.agents', 'agents', 'conductor', 'agent.md'), 'conductor\n');
+  writeFileSync(join(dir, 'AGENTS.md'), 'x'.repeat(30_000));
+};
+
+test('fan-out: a registered path that is a file is refused by the workflow read alone; its size probe is not applicable and later projects are still retired and warned', async () => {
   const cwd = scratchCwd();
-  const scratch = mkdtempSync(join(tmpdir(), 'sterling-update-probe-'));
+  const scratch = mkdtempSync(join(tmpdir(), 'sterling-update-probe-file-'));
   const asFile = join(scratch, 'registered-as-file');
   writeFileSync(asFile, 'x');
+  const later = join(scratch, 'later');
+  agySetUp(later);
+  try {
+    const { exec, calls } = fakeExec({ behind: 1, changed: ['packages/store/src/index.ts'] });
+    const lines = [];
+    const report = await runUpdate({ cwd, exec, log: (l) => lines.push(l), projects: [{ name: 'File', repo_path: asFile }, { name: 'Later', repo_path: later }], opts: {} });
+    const log = lines.join('\n');
+    // Exit 2 comes from the workflow read (ENOTDIR), as before the size warning existed.
+    assert.equal(report.exit, 2, log);
+    assert.match(log, /✗ File: REFUSED — workflow settings: ENOTDIR/);
+    assert.match(log, /• Later: up to date/);
+    assert.ok(calls.some((c) => c.includes(`retire-host-files.mjs --target ${later}`)), calls.join('\n'));
+    assert.equal(log.includes('could not check AGENTS.md against agy\'s limit'), false, 'a non-directory component is not applicable, not a probe error');
+    assert.equal(log.split('agy cuts each rule file').length - 1, 1, log);
+    assert.ok(log.includes('⚠ Later: agy cuts each rule file'), log);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test('fan-out: a project whose size probe fails (EACCES) gets a note, the run still exits 0, and a later project is still retired and warned', async (t) => {
+  if (process.getuid?.() === 0) return t.skip('root reads through a mode-000 directory');
+  const cwd = scratchCwd();
+  const scratch = mkdtempSync(join(tmpdir(), 'sterling-update-probe-eacces-'));
   const denied = join(scratch, 'denied');
   mkdirSync(join(denied, '.agents'), { recursive: true });
   writeFileSync(join(denied, 'AGENTS.md'), 'x'.repeat(30_000));
   chmodSync(join(denied, '.agents'), 0o000);
   const later = join(scratch, 'later');
-  mkdirSync(join(later, '.agents', 'agents', 'conductor'), { recursive: true });
-  writeFileSync(join(later, '.agents', 'agents', 'conductor', 'agent.md'), 'conductor\n');
-  writeFileSync(join(later, 'AGENTS.md'), 'x'.repeat(30_000));
+  agySetUp(later);
   try {
     const { exec, calls } = fakeExec({ behind: 1, changed: ['packages/store/src/index.ts'] });
     const lines = [];
-    const report = await runUpdate({ cwd, exec, log: (l) => lines.push(l), projects: [{ name: 'File', repo_path: asFile }, { name: 'Denied', repo_path: denied }, { name: 'Later', repo_path: later }], opts: {} });
+    const report = await runUpdate({ cwd, exec, log: (l) => lines.push(l), projects: [{ name: 'Denied', repo_path: denied }, { name: 'Later', repo_path: later }], opts: {} });
     const log = lines.join('\n');
-    // The file path is refused by the workflow read (ENOTDIR), as before this change: exit 2 comes
-    // from that, and the size probe adds nothing to it. The probe failure of Denied changes nothing.
-    assert.equal(report.exit, 2, log);
-    assert.match(log, /✗ File: REFUSED — workflow settings: ENOTDIR/);
+    assert.equal(report.exit, 0, `a failed size probe changes no outcome:\n${log}`);
     assert.match(log, /• Denied: up to date/);
-    assert.match(log, /• Later: up to date/);
-    for (const dir of [denied, later]) assert.ok(calls.some((c) => c.includes(`retire-host-files.mjs --target ${dir}`)), `retired ${dir}\n${calls.join('\n')}`);
-    assert.equal(log.includes('could not check AGENTS.md against agy\'s limit (ENOTDIR'), false, 'a non-directory component is not applicable, not a probe error');
     assert.match(log, /⚠ Denied: could not check AGENTS\.md against agy's limit \(EACCES\)/);
-    assert.equal(log.split('agy cuts each rule file').length - 1, 1, 'only the project that is set up gets the warning');
+    assert.match(log, /• Later: up to date/);
+    assert.ok(calls.some((c) => c.includes(`retire-host-files.mjs --target ${later}`)), `the later project is still retired\n${calls.join('\n')}`);
+    assert.equal(log.split('agy cuts each rule file').length - 1, 1, log);
     assert.ok(log.includes('⚠ Later: agy cuts each rule file'), log);
   } finally {
     chmodSync(join(denied, '.agents'), 0o755);
@@ -2805,6 +2829,86 @@ test('CLI: an unloadable @sterling/store is a visible exit 2 on the already-curr
     assert.match(out, /project registry unavailable.*@sterling\/store/);
   } finally {
     rmSync(work, { recursive: true, force: true });
+  }
+});
+
+// Decision ef883e31 (re-check CRITICAL): the CLI's loader leaves the running clone out of the
+// fan-out and init --update-ensure prints no size warning, so the clone needs its own check.
+// Pinned through the REAL scripts/update.mjs and a real registry that holds the clone and one
+// sibling: each is warned exactly once.
+test('CLI: an initialized consumer clone with agy set up and AGENTS.md over 24,000 bytes gets exactly one size warning; a registered sibling gets its own, once', async () => {
+  const work = mkdtempSync(join(tmpdir(), 'sterling-update-cli-agycap-'));
+  try {
+    const git = (cwd, ...args) => {
+      const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'init.defaultBranch=main', ...args], { cwd, encoding: 'utf8' });
+      assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+      return r.stdout.trim();
+    };
+    const withAgy = (dir, bytes) => {
+      mkdirSync(join(dir, '.agents', 'agents', 'conductor'), { recursive: true });
+      writeFileSync(join(dir, '.agents', 'agents', 'conductor', 'agent.md'), 'conductor\n');
+      writeFileSync(join(dir, 'AGENTS.md'), 'x'.repeat(bytes));
+    };
+    const seed = join(work, 'seed');
+    mkdirSync(join(seed, 'scripts'), { recursive: true });
+    git(seed, 'init', '-q');
+    writeFileSync(join(seed, '.gitignore'), '.sterling/\n');
+    // The clone's own steps the sibling refresh runs, as stubs that succeed.
+    writeFileSync(join(seed, 'scripts', 'sync-agents.mjs'), "console.log('up_to_date: scout');\n");
+    writeFileSync(join(seed, 'scripts', 'retire-host-files.mjs'), '');
+    withAgy(seed, 24_001);
+    git(seed, 'add', '.');
+    git(seed, 'commit', '-q', '-m', 'seed');
+    git(work, 'clone', '-q', '--bare', seed, 'origin.git');
+    git(work, 'clone', '-q', join(work, 'origin.git'), 'clone');
+    const clone = join(work, 'clone');
+    mkdirSync(join(clone, '.sterling'), { recursive: true });
+    writeFileSync(join(clone, '.sterling', 'config.json'), JSON.stringify({ mode: 'hobby' }));
+    writeFileSync(join(clone, UPDATE_MARKER_RELATIVE_PATH), JSON.stringify({ sha: git(clone, 'rev-parse', 'HEAD'), completed_at: new Date().toISOString() }));
+    const sibling = join(work, 'sibling');
+    mkdirSync(sibling);
+    withAgy(sibling, 30_000);
+
+    const regDb = join(work, 'registry.db');
+    const { ProjectRegistry } = await import('@sterling/store');
+    const registry = new ProjectRegistry(regDb);
+    for (const [name, repo_path] of [['clone', clone], ['sibling', sibling]]) {
+      registry.register({ repo_path, name, stack_tags: [], toolchains: [], sterling_version: null, at: new Date().toISOString() });
+    }
+    registry.close();
+
+    const r = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), '..', 'update.mjs'), '--target', clone, '--no-fetch', '--no-test'], { encoding: 'utf8', timeout: 120_000, env: { ...process.env, STERLING_REGISTRY_DB: regDb, STERLING_UPDATE_REEXEC: '', STERLING_UPDATE_REEXEC_FROM: '', CLAUDE_CONFIG_DIR: join(work, 'claude-config') } });
+    const out = `${r.stdout}${r.stderr}`;
+    assert.equal(r.status, 0, out);
+    assert.match(out, /refreshing 1 registered project/, 'the loader leaves the clone out of the fan-out');
+    const hits = out.split('\n').filter((l) => l.includes('agy cuts each rule file at 24,000 bytes'));
+    assert.equal(hits.length, 2, `one warning each for the clone and the sibling:\n${out}`);
+    assert.equal(hits.filter((l) => l.includes('⚠ Sterling clone: ') && l.includes('AGENTS.md is 24,001 bytes')).length, 1, out);
+    assert.equal(hits.filter((l) => l.includes('⚠ sibling: ') && l.includes('AGENTS.md is 30,000 bytes')).length, 1, out);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+// The clone is never warned twice, even when a project list carries it: the fan-out leaves it to
+// the one clone check.
+test('fan-out: a project list that carries the running clone warns it once, from the clone check', async () => {
+  const cwd = scratchCwd();
+  const sibling = mkdtempSync(join(tmpdir(), 'sterling-update-agycap-sib-'));
+  try {
+    for (const dir of [cwd, sibling]) agySetUp(dir);
+    const { exec } = fakeExec({ behind: 1, changed: ['packages/store/src/index.ts'] });
+    const lines = [];
+    const report = await runUpdate({ cwd, exec, log: (l) => lines.push(l), projects: [{ name: 'Clone', repo_path: cwd }, { name: 'Sib', repo_path: sibling }], opts: {} });
+    const log = lines.join('\n');
+    assert.equal(report.exit, 0, log);
+    const hits = log.split('\n').filter((l) => l.includes('agy cuts each rule file at 24,000 bytes'));
+    assert.equal(hits.length, 2, log);
+    assert.equal(hits.filter((l) => l.includes('⚠ Sterling clone: ')).length, 1, log);
+    assert.equal(hits.filter((l) => l.includes('⚠ Sib: ')).length, 1, log);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+    rmSync(sibling, { recursive: true, force: true });
   }
 });
 

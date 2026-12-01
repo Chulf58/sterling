@@ -1072,11 +1072,19 @@ export async function runUpdate({ cwd, exec = defaultExec, stamp = stampProjects
         }
       }
       // The one size message (decision ef883e31): a warning for a project with agy set up, a Sterling
-      // source tree included (its exemption is from writes and retirement, not from this line). Update
-      // owns it for every project, the clone too: init --update-ensure prints none.
+      // source tree included (its exemption is from writes and retirement, not from this line). The
+      // running clone is left to warnCloneSize, so it is never warned twice.
+      if (normPath(p.repo_path) === normPath(cwd)) continue;
       const sizeWarning = agyCapWarning(p.repo_path);
       if (sizeWarning) log(`  ⚠ ${p.name}: ${sizeWarning}`);
     }
+  };
+  // The running clone's size check, once per run and outside the sibling fan-out: the CLI's project
+  // list leaves the clone out (scripts/update.mjs loadProjects) and init --update-ensure prints no
+  // size warning, so without this the clone is never warned on update (decision ef883e31).
+  const warnCloneSize = () => {
+    const sizeWarning = agyCapWarning(cwd);
+    if (sizeWarning) log(`\n⚠ Sterling clone: ${sizeWarning}`);
   };
   // THE CONTRACT STEP (decision 329-rebuild-how-sterling-update-stamps-sibling-projects-as-o): one
   // in-process call to the stamper with `rows`, the registry rows this refresh checked minus the
@@ -1235,6 +1243,7 @@ export async function runUpdate({ cwd, exec = defaultExec, stamp = stampProjects
       if (report.contract_drift) log('CONTRACT DRIFT in the invoking project — see the stamp-contract block above. Tolerated; resolve the hand-tuned text, then `node scripts/stamp-contract.mjs --apply --project <path>`.');
     }
     retireAfterWriters();
+    if (normPath(project.repo_path) === normPath(cwd)) warnCloneSize();
     log('RESTART THE SESSION if agents changed — subagents load at CLI start.');
     return report;
   }
@@ -1434,6 +1443,7 @@ export async function runUpdate({ cwd, exec = defaultExec, stamp = stampProjects
         retireAfterWriters();
         if (report.contract_drift) log('CONTRACT DRIFT in a sibling project — see the stamp-contract block above. Tolerated; resolve the hand-tuned text, then `node scripts/stamp-contract.mjs --apply`.');
       }
+      warnCloneSize();
       if (report.exit === 0) {
         log(`\nAlready current — nothing to do for the core update at ${before.head_short}${list.length ? `; ${list.length} registered project(s) refreshed` : ''}. (Rerun with --force to rebuild and re-sync anyway.)`);
       } else if (registryOk) {
@@ -1697,6 +1707,7 @@ export async function runUpdate({ cwd, exec = defaultExec, stamp = stampProjects
   // The contract step (stampSiblings above), then host-file retirement after every writer.
   refreshFailures += stampSiblings();
   retireAfterWriters();
+  warnCloneSize();
 
   log(
     `\n${'─'.repeat(60)}\n` +
