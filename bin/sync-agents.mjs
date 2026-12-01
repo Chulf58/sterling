@@ -12021,7 +12021,7 @@ function readAgentsMd(projectDir, { readFile = readFileSync12 } = {}) {
 }
 var HOSTS = [
   { file: "CLAUDE.md", host: "claude", consequence: "Claude Code ignores AGENTS.md (including the Sterling layer) while a CLAUDE.md exists" },
-  { file: "GEMINI.md", host: "agy", consequence: "agy loads it next to AGENTS.md, so its text is read twice and counts against agy's 24,000-byte limit" }
+  { file: "GEMINI.md", host: "agy", consequence: "agy loads it next to AGENTS.md, so its text is read twice" }
 ];
 var LAYER_LINE = "Sterling layer:";
 var LAYER_WARN = "\u26A0 Sterling layer:";

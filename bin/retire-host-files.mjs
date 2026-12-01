@@ -584,7 +584,7 @@ function classifyHostFile(fileText, host, { pluginRoot: pluginRoot2, known }) {
 var authorizedEols = (lf) => [lf, lf.replace(/\n/g, "\r\n")];
 var HOSTS = [
   { file: "CLAUDE.md", host: "claude", consequence: "Claude Code ignores AGENTS.md (including the Sterling layer) while a CLAUDE.md exists" },
-  { file: "GEMINI.md", host: "agy", consequence: "agy loads it next to AGENTS.md, so its text is read twice and counts against agy's 24,000-byte limit" }
+  { file: "GEMINI.md", host: "agy", consequence: "agy loads it next to AGENTS.md, so its text is read twice" }
 ];
 function retireHostFiles({ projectDir, pluginRoot: pluginRoot2, known, layer, readFile = readFileSync3, unlink = unlinkSync2 }) {
   const rows = [];

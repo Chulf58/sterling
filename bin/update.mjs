@@ -17215,17 +17215,29 @@ function readAgentsMd(projectDir, { readFile = readFileSync7 } = {}) {
 function plannedAgentsMdRefusal(text) {
   return findMarkers(scanLines(text)).error ?? null;
 }
-function agyCapWarning(projectRoot, bytes = agentsMdBytes(projectRoot)) {
-  if (bytes === null || bytes <= AGY_RULE_FILE_BYTES || !existsSync7(join11(projectRoot, AGY_CONDUCTOR_REL))) return null;
-  return `agy cuts each rule file at ${AGY_RULE_FILE_BYTES.toLocaleString("en-US")} bytes; AGENTS.md is ${bytes.toLocaleString("en-US")} bytes, so agy will not see the end of it.`;
-}
-function agentsMdBytes(projectRoot) {
+function agyCapWarning(projectRoot, bytes) {
   try {
-    return lstatSync4(join11(projectRoot, "AGENTS.md")).size;
+    regularFileStat(join11(projectRoot, AGY_CONDUCTOR_REL));
+    const n = bytes ?? regularFileStat(join11(projectRoot, "AGENTS.md")).size;
+    if (n <= AGY_RULE_FILE_BYTES) return null;
+    return `agy cuts each rule file at ${AGY_RULE_FILE_BYTES.toLocaleString("en-US")} bytes; AGENTS.md is ${n.toLocaleString("en-US")} bytes, so agy will not see the end of it.`;
   } catch (err) {
-    if (err?.code === "ENOENT") return null;
+    if (err instanceof NotApplicable) return null;
+    return `could not check AGENTS.md against agy's limit (${err?.code ?? err?.message ?? err})`;
+  }
+}
+var NotApplicable = class extends Error {
+};
+function regularFileStat(path) {
+  let st;
+  try {
+    st = lstatSync4(path);
+  } catch (err) {
+    if (err?.code === "ENOENT" || err?.code === "ENOTDIR") throw new NotApplicable();
     throw err;
   }
+  if (!st.isFile()) throw new NotApplicable();
+  return st;
 }
 function writeAgentsMdChecked(projectDir, text) {
   let agents;
@@ -19116,14 +19128,15 @@ ${handoffOut.split("\n").map((l) => `          ${l}`).join("\n")}`);
   };
   const retireAfterWriters = () => {
     for (const p of retireQueue.splice(0)) {
-      if (isSourceTree(p)) continue;
-      const r = exec(nodeBin, [join26(cwd, "scripts", "retire-host-files.mjs"), "--target", p.repo_path], { cwd });
-      const lines = `${r.stdout ?? ""}`.split("\n").map((l) => l.trim()).filter((l) => /^(⚠ Sterling layer:|Sterling layer: \S+ removed\b)/.test(l));
-      if (lines.length) log(`  \u2022 ${p.name}:
+      if (!isSourceTree(p)) {
+        const r = exec(nodeBin, [join26(cwd, "scripts", "retire-host-files.mjs"), "--target", p.repo_path], { cwd });
+        const lines = `${r.stdout ?? ""}`.split("\n").map((l) => l.trim()).filter((l) => /^(⚠ Sterling layer:|Sterling layer: \S+ removed\b)/.test(l));
+        if (lines.length) log(`  \u2022 ${p.name}:
 ${lines.map((l) => `      ${l}`).join("\n")}`);
-      if (r.status !== 0) {
-        log(`  \u2717 ${p.name}: retire-host-files failed (exit ${r.status}): ${`${r.stdout ?? ""}${r.stderr ?? ""}`.trim().split("\n").slice(-3).join(" | ")}`);
-        fail(r.status === 2 ? 2 : 1);
+        if (r.status !== 0) {
+          log(`  \u2717 ${p.name}: retire-host-files failed (exit ${r.status}): ${`${r.stdout ?? ""}${r.stderr ?? ""}`.trim().split("\n").slice(-3).join(" | ")}`);
+          fail(r.status === 2 ? 2 : 1);
+        }
       }
       const sizeWarning = agyCapWarning(p.repo_path);
       if (sizeWarning) log(`  \u26A0 ${p.name}: ${sizeWarning}`);

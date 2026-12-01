@@ -20587,17 +20587,29 @@ function readAgentsMd(projectDir, { readFile = readFileSync24 } = {}) {
 function plannedAgentsMdRefusal(text) {
   return findMarkers(scanLines(text)).error ?? null;
 }
-function agyCapWarning(projectRoot, bytes = agentsMdBytes(projectRoot)) {
-  if (bytes === null || bytes <= AGY_RULE_FILE_BYTES || !existsSync19(join32(projectRoot, AGY_CONDUCTOR_REL))) return null;
-  return `agy cuts each rule file at ${AGY_RULE_FILE_BYTES.toLocaleString("en-US")} bytes; AGENTS.md is ${bytes.toLocaleString("en-US")} bytes, so agy will not see the end of it.`;
-}
-function agentsMdBytes(projectRoot) {
+function agyCapWarning(projectRoot, bytes) {
   try {
-    return lstatSync7(join32(projectRoot, "AGENTS.md")).size;
+    regularFileStat(join32(projectRoot, AGY_CONDUCTOR_REL));
+    const n = bytes ?? regularFileStat(join32(projectRoot, "AGENTS.md")).size;
+    if (n <= AGY_RULE_FILE_BYTES) return null;
+    return `agy cuts each rule file at ${AGY_RULE_FILE_BYTES.toLocaleString("en-US")} bytes; AGENTS.md is ${n.toLocaleString("en-US")} bytes, so agy will not see the end of it.`;
   } catch (err) {
-    if (err?.code === "ENOENT") return null;
+    if (err instanceof NotApplicable) return null;
+    return `could not check AGENTS.md against agy's limit (${err?.code ?? err?.message ?? err})`;
+  }
+}
+var NotApplicable = class extends Error {
+};
+function regularFileStat(path) {
+  let st;
+  try {
+    st = lstatSync7(path);
+  } catch (err) {
+    if (err?.code === "ENOENT" || err?.code === "ENOTDIR") throw new NotApplicable();
     throw err;
   }
+  if (!st.isFile()) throw new NotApplicable();
+  return st;
 }
 function verifyLayerOnDisk(projectDir, section) {
   let agents;
@@ -20668,7 +20680,7 @@ function classifyHostFile(fileText, host, { pluginRoot: pluginRoot2, known }) {
 var authorizedEols = (lf3) => [lf3, lf3.replace(/\n/g, "\r\n")];
 var HOSTS = [
   { file: "CLAUDE.md", host: "claude", consequence: "Claude Code ignores AGENTS.md (including the Sterling layer) while a CLAUDE.md exists" },
-  { file: "GEMINI.md", host: "agy", consequence: "agy loads it next to AGENTS.md, so its text is read twice and counts against agy's 24,000-byte limit" }
+  { file: "GEMINI.md", host: "agy", consequence: "agy loads it next to AGENTS.md, so its text is read twice" }
 ];
 function retireHostFiles({ projectDir, pluginRoot: pluginRoot2, known, layer, readFile = readFileSync24, unlink = unlinkSync8 }) {
   const rows = [];
@@ -21695,7 +21707,7 @@ for (const r of agySetup.rows ?? []) {
   items.push({ item: `agy ${r.item}`, status: r.status, detail: r.detail ?? "" });
   if (r.instruction) agentInstructions.push(r.instruction);
 }
-var agyWarning = instructionFilesHandMaintained ? null : agyCapWarning(target);
+var agyWarning = hasFlag("--update-ensure") ? null : agyCapWarning(target);
 if (agyWarning) warns.push(`
 \u26A0 ${agyWarning}`);
 var handoffCloneTarget;
