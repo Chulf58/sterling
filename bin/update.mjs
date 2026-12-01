@@ -19138,9 +19138,15 @@ ${lines.map((l) => `      ${l}`).join("\n")}`);
           fail(r.status === 2 ? 2 : 1);
         }
       }
+      if (normPath(p.repo_path) === normPath(cwd)) continue;
       const sizeWarning = agyCapWarning(p.repo_path);
       if (sizeWarning) log(`  \u26A0 ${p.name}: ${sizeWarning}`);
     }
+  };
+  const warnCloneSize = () => {
+    const sizeWarning = agyCapWarning(cwd);
+    if (sizeWarning) log(`
+\u26A0 Sterling clone: ${sizeWarning}`);
   };
   const stampAndJudge = (label, rows) => {
     if (!rows.length || !existsSync13(join26(cwd, "scripts", "stamp-contract.mjs"))) return 0;
@@ -19264,6 +19270,7 @@ AUTHORING clone \u2014 no pull on the authoring machine; syncing ${project.repo_
       if (report2.contract_drift) log("CONTRACT DRIFT in the invoking project \u2014 see the stamp-contract block above. Tolerated; resolve the hand-tuned text, then `node scripts/stamp-contract.mjs --apply --project <path>`.");
     }
     retireAfterWriters();
+    if (normPath(project.repo_path) === normPath(cwd)) warnCloneSize();
     log("RESTART THE SESSION if agents changed \u2014 subagents load at CLI start.");
     return report2;
   }
@@ -19402,6 +19409,7 @@ ${lines.join("\n")}`);
         retireAfterWriters();
         if (report2.contract_drift) log("CONTRACT DRIFT in a sibling project \u2014 see the stamp-contract block above. Tolerated; resolve the hand-tuned text, then `node scripts/stamp-contract.mjs --apply`.");
       }
+      warnCloneSize();
       if (report2.exit === 0) {
         log(`
 Already current \u2014 nothing to do for the core update at ${before.head_short}${list.length ? `; ${list.length} registered project(s) refreshed` : ""}. (Rerun with --force to rebuild and re-sync anyway.)`);
@@ -19572,6 +19580,7 @@ ${changed.length} file(s) changed ${from.slice(0, 7)}..${after.head_short}`);
   await reportProjectHygiene(projectList);
   refreshFailures += stampSiblings();
   retireAfterWriters();
+  warnCloneSize();
   log(
     `
 ${"\u2500".repeat(60)}
