@@ -54,7 +54,7 @@ import { setupOpenCode } from './lib/opencode-install.mjs';
 import { setupAgy, agyMcpRoot } from './lib/agy-setup.mjs';
 import { describeShellUnsafePath, unsafeChars, SHELL_SAFE_CHARS_TEXT } from './lib/shell-safe-path.mjs';
 import { probeClaude } from './lib/claude-probe.mjs';
-import { applyLayer, capRefusal, classifyHostFile, decodeExact, knownHostValues, loadHostFileHistory, plannedAgentsMdRefusal, readAgentsMd, readLayerSection, retireHostFiles, verifyLayerOnDisk, LayerMarkerError } from './lib/sterling-layer.mjs';
+import { agyCapWarning, applyLayer, classifyHostFile, decodeExact, knownHostValues, loadHostFileHistory, plannedAgentsMdRefusal, readAgentsMd, readLayerSection, retireHostFiles, verifyLayerOnDisk, LayerMarkerError } from './lib/sterling-layer.mjs';
 import { writeFileAtomic } from './lib/atomic-write.mjs';
 import { SYNC_LAYER_RECEIPT_REL, SYNC_MARKER_REL } from './lib/post-update-sync.mjs';
 import { looksLikeSterlingSourceTree } from './lib/sterling-source-tree.mjs';
@@ -858,14 +858,6 @@ const migration = legacyClaude ? computeMigration(claudeMdRaw) : null;
 // Whether the Sterling layer section is verified in AGENTS.md; CLAUDE.md and GEMINI.md are only
 // considered for removal when it is.
 let layerState = { ok: false, reason: 'AGENTS.md was not written' };
-const refuseOverCap = (text) => {
-  const overCap = capRefusal(text);
-  if (!overCap) return false;
-  items.push({ item: 'AGENTS.md', status: 'manual', detail: overCap });
-  warns.push(`\n⚠ ${overCap} /sterling:init.`);
-  layerState = { ok: false, reason: "it would be over agy's cap" };
-  return true;
-};
 
 if (instructionFilesHandMaintained) {
   items.push({ item: 'AGENTS.md', status: 'skipped', detail: 'a Sterling source tree: its instruction files are hand-maintained, so AGENTS.md is not written and no CLAUDE.md or GEMINI.md is removed' });
@@ -874,18 +866,14 @@ if (instructionFilesHandMaintained) {
   warns.push(`\n⚠ ${agentsMdRefusal}; no CLAUDE.md or GEMINI.md was removed.`);
   layerState = { ok: false, reason: 'AGENTS.md was refused' };
 } else if (migration?.matched) {
-  if (!refuseOverCap(migration.agentsMd)) {
-    writeAtomic(agentsMdPath, migration.agentsMd);
-    items.push({ item: 'AGENTS.md', status: migration.flagged.length ? `migrated (${migration.flagged.length} flagged)` : 'migrated', detail: migration.flagged.length ? migration.flagged.join('; ') : 'legacy CLAUDE.md tail carried below the historical boundary, original line endings preserved' });
-    layerState = verifyLayerOnDisk(target, layerSection);
-  }
+  writeAtomic(agentsMdPath, migration.agentsMd);
+  items.push({ item: 'AGENTS.md', status: migration.flagged.length ? `migrated (${migration.flagged.length} flagged)` : 'migrated', detail: migration.flagged.length ? migration.flagged.join('; ') : 'legacy CLAUDE.md tail carried below the historical boundary, original line endings preserved' });
+  layerState = verifyLayerOnDisk(target, layerSection);
 } else if (!agentsMdExists) {
-  if (!refuseOverCap(expectedAgentsMd)) {
-    writeAtomic(agentsMdPath, expectedAgentsMd);
-    items.push({ item: 'AGENTS.md', status: 'created', detail: 'from templates/target-agents-md.md and templates/sterling-layer-agents.md' });
-    if (migration) warns.push(`\n⚠ CLAUDE.md was not recognized as an older Sterling render (${migration.reason}), so AGENTS.md was created fresh and CLAUDE.md was left alone.`);
-    layerState = verifyLayerOnDisk(target, layerSection);
-  }
+  writeAtomic(agentsMdPath, expectedAgentsMd);
+  items.push({ item: 'AGENTS.md', status: 'created', detail: 'from templates/target-agents-md.md and templates/sterling-layer-agents.md' });
+  if (migration) warns.push(`\n⚠ CLAUDE.md was not recognized as an older Sterling render (${migration.reason}), so AGENTS.md was created fresh and CLAUDE.md was left alone.`);
+  layerState = verifyLayerOnDisk(target, layerSection);
 } else {
   // Project-editable, never compared byte-for-byte; only the Stack tags and Domain stores lines
   // follow .sterling/config.json, and only while they still hold a generated value (GitHub #158).
@@ -900,7 +888,7 @@ if (instructionFilesHandMaintained) {
   if (knowledge.kept) refresh.kept.push({ name: 'Knowledge section', reason: knowledge.kept });
   refresh.text = knowledge.text;
   // The exact planned AGENTS.md (facts, Knowledge section and the regenerated layer) is checked
-  // before any write: untrusted markers or a result over agy's cap write nothing at all.
+  // before any write: untrusted markers write nothing at all.
   let planned = null;
   let refusal = null;
   try {
@@ -1117,6 +1105,11 @@ for (const r of agySetup.rows ?? []) {
   items.push({ item: `agy ${r.item}`, status: r.status, detail: r.detail ?? '' });
   if (r.instruction) agentInstructions.push(r.instruction);
 }
+// The one size message (decision ef883e31): a warning, only once agy is set up, never a refusal.
+// A Sterling source tree gets it too (its exemption is from writes). Under --update-ensure the
+// update run prints it for every project, this one included, so init stays quiet there.
+const agyWarning = hasFlag('--update-ensure') ? null : agyCapWarning(target);
+if (agyWarning) warns.push(`\n⚠ ${agyWarning}`);
 
 // OpenCode handoff (decision
 // init-prepares-opencode-portable-agents-and-target-handoff-projections): portable

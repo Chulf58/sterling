@@ -6861,13 +6861,10 @@ function renderClaudeText(text, label) {
 // scripts/lib/sterling-layer.mjs
 var LAYER_END = "<!-- sterling:end generated -->";
 var LAYER_BEGIN = /^<!-- sterling:begin generated(?: \([^()]*\))? -->$/;
-var AGENTS_MD_AGY_CAP_BYTES = 24e3;
-var AGENTS_MD_MAX_BYTES = AGENTS_MD_AGY_CAP_BYTES - 3e3;
 function decodeExact(buf) {
   const text = buf.toString("utf8");
   return Buffer.from(text, "utf8").equals(buf) ? text : null;
 }
-var bytes = (s) => Buffer.byteLength(s, "utf8");
 var LayerMarkerError = class extends Error {
 };
 function scanLines(raw) {
@@ -6940,14 +6937,7 @@ function readAgentsMd(projectDir, { readFile = readFileSync4 } = {}) {
   return { exists: true, path, text };
 }
 function plannedAgentsMdRefusal(text) {
-  const found = findMarkers(scanLines(text));
-  if (found.error) return found.error;
-  return capRefusal(text);
-}
-function capRefusal(text) {
-  const n = bytes(text);
-  if (n <= AGENTS_MD_AGY_CAP_BYTES) return null;
-  return `AGENTS.md would be ${n.toLocaleString("en-US")} bytes with the Sterling layer, over agy's ${AGENTS_MD_AGY_CAP_BYTES.toLocaleString("en-US")}-byte cap, so nothing was written and no CLAUDE.md or GEMINI.md was removed. Shorten the project's own text in AGENTS.md by at least ${(n - AGENTS_MD_AGY_CAP_BYTES).toLocaleString("en-US")} bytes (move detail into a linked doc), then rerun`;
+  return findMarkers(scanLines(text)).error ?? null;
 }
 
 // scripts/lib/contract-bullets.mjs

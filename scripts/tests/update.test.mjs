@@ -546,10 +546,129 @@ test('fan-out: the retire step\'s receipts (a kept CLAUDE.md, a removed GEMINI.m
   }
 });
 
+// GitHub #342, decision ef883e31: the one size message is a warning at update, only for a project
+// that has agy set up and whose AGENTS.md is over 24,000 bytes.
+for (const [label, withAgy, size, warns] of [
+  ['no agy, 30 KB AGENTS.md: no size warning', false, 30_000, false],
+  ['agy set up, 30 KB AGENTS.md: exactly one warning, exit 0', true, 30_000, true],
+  ['agy set up, AGENTS.md under 24,000 bytes: no warning', true, 2_000, false],
+]) {
+  test(`fan-out: ${label}`, async () => {
+    const cwd = scratchCwd();
+    const dir = mkdtempSync(join(tmpdir(), 'sterling-update-agycap-'));
+    try {
+      writeFileSync(join(dir, 'AGENTS.md'), 'x'.repeat(size));
+      if (withAgy) {
+        mkdirSync(join(dir, '.agents', 'agents', 'conductor'), { recursive: true });
+        writeFileSync(join(dir, '.agents', 'agents', 'conductor', 'agent.md'), 'conductor\n');
+      }
+      const { exec } = fakeExec({ behind: 1, changed: ['packages/store/src/index.ts'] });
+      const lines = [];
+      const report = await runUpdate({ cwd, exec, log: (l) => lines.push(l), projects: [{ name: 'Dome', repo_path: dir }], opts: {} });
+      assert.equal(report.exit, 0, lines.join('\n'));
+      const hits = lines.join('\n').split('\n').filter((l) => l.includes('agy cuts each rule file at 24,000 bytes'));
+      assert.equal(hits.length, warns ? 1 : 0, lines.join('\n'));
+      if (warns) assert.ok(hits[0].includes('AGENTS.md is 30,000 bytes, so agy will not see the end of it.'), hits[0]);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+// The source-tree exemption is from writes and retirement, not from the warning: an agy source
+// checkout over 24,000 bytes gets exactly one, from update (init --update-ensure prints none).
+test('fan-out: a Sterling source tree with agy set up and a 30 KB AGENTS.md gets exactly one size warning, is not retired, and its file is unchanged', async () => {
+  const cwd = scratchCwd();
+  const dir = mkdtempSync(join(tmpdir(), 'sterling-update-agycap-tree-'));
+  try {
+    mkdirSync(join(dir, '.claude-plugin'), { recursive: true });
+    writeFileSync(join(dir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'sterling', version: '0.0.0' }));
+    mkdirSync(join(dir, 'scripts'), { recursive: true });
+    writeFileSync(join(dir, 'scripts', 'architecture-projection.mjs'), '');
+    mkdirSync(join(dir, '.agents', 'agents', 'conductor'), { recursive: true });
+    writeFileSync(join(dir, '.agents', 'agents', 'conductor', 'agent.md'), 'conductor\n');
+    const agents = 'x'.repeat(30_000);
+    writeFileSync(join(dir, 'AGENTS.md'), agents);
+    const { exec, calls } = fakeExec({ behind: 1, changed: ['packages/store/src/index.ts'] });
+    const lines = [];
+    const report = await runUpdate({ cwd, exec, log: (l) => lines.push(l), projects: [{ name: 'Tree', repo_path: dir }], opts: {} });
+    assert.equal(report.exit, 0, lines.join('\n'));
+    const hits = lines.join('\n').split('\n').filter((l) => l.includes('agy cuts each rule file at 24,000 bytes'));
+    assert.equal(hits.length, 1, lines.join('\n'));
+    assert.equal(calls.filter((c) => c.includes(`retire-host-files.mjs --target ${dir}`)).length, 0, 'no retirement in a source tree');
+    assert.equal(readFileSync(join(dir, 'AGENTS.md'), 'utf8'), agents, 'the file is unchanged');
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const agySetUp = (dir) => {
+  mkdirSync(join(dir, '.agents', 'agents', 'conductor'), { recursive: true });
+  writeFileSync(join(dir, '.agents', 'agents', 'conductor', 'agent.md'), 'conductor\n');
+  writeFileSync(join(dir, 'AGENTS.md'), 'x'.repeat(30_000));
+};
+
+test('fan-out: a registered path that is a file is refused by the workflow read alone; its size probe is not applicable and later projects are still retired and warned', async () => {
+  const cwd = scratchCwd();
+  const scratch = mkdtempSync(join(tmpdir(), 'sterling-update-probe-file-'));
+  const asFile = join(scratch, 'registered-as-file');
+  writeFileSync(asFile, 'x');
+  const later = join(scratch, 'later');
+  agySetUp(later);
+  try {
+    const { exec, calls } = fakeExec({ behind: 1, changed: ['packages/store/src/index.ts'] });
+    const lines = [];
+    const report = await runUpdate({ cwd, exec, log: (l) => lines.push(l), projects: [{ name: 'File', repo_path: asFile }, { name: 'Later', repo_path: later }], opts: {} });
+    const log = lines.join('\n');
+    // Exit 2 comes from the workflow read (ENOTDIR), as before the size warning existed.
+    assert.equal(report.exit, 2, log);
+    assert.match(log, /✗ File: REFUSED — workflow settings: ENOTDIR/);
+    assert.match(log, /• Later: up to date/);
+    assert.ok(calls.some((c) => c.includes(`retire-host-files.mjs --target ${later}`)), calls.join('\n'));
+    assert.equal(log.includes('could not check AGENTS.md against agy\'s limit'), false, 'a non-directory component is not applicable, not a probe error');
+    assert.equal(log.split('agy cuts each rule file').length - 1, 1, log);
+    assert.ok(log.includes('⚠ Later: agy cuts each rule file'), log);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test('fan-out: a project whose size probe fails (EACCES) gets a note, the run still exits 0, and a later project is still retired and warned', async (t) => {
+  if (process.getuid?.() === 0) return t.skip('root reads through a mode-000 directory');
+  const cwd = scratchCwd();
+  const scratch = mkdtempSync(join(tmpdir(), 'sterling-update-probe-eacces-'));
+  const denied = join(scratch, 'denied');
+  mkdirSync(join(denied, '.agents'), { recursive: true });
+  writeFileSync(join(denied, 'AGENTS.md'), 'x'.repeat(30_000));
+  chmodSync(join(denied, '.agents'), 0o000);
+  const later = join(scratch, 'later');
+  agySetUp(later);
+  try {
+    const { exec, calls } = fakeExec({ behind: 1, changed: ['packages/store/src/index.ts'] });
+    const lines = [];
+    const report = await runUpdate({ cwd, exec, log: (l) => lines.push(l), projects: [{ name: 'Denied', repo_path: denied }, { name: 'Later', repo_path: later }], opts: {} });
+    const log = lines.join('\n');
+    assert.equal(report.exit, 0, `a failed size probe changes no outcome:\n${log}`);
+    assert.match(log, /• Denied: up to date/);
+    assert.match(log, /⚠ Denied: could not check AGENTS\.md against agy's limit \(EACCES\)/);
+    assert.match(log, /• Later: up to date/);
+    assert.ok(calls.some((c) => c.includes(`retire-host-files.mjs --target ${later}`)), `the later project is still retired\n${calls.join('\n')}`);
+    assert.equal(log.split('agy cuts each rule file').length - 1, 1, log);
+    assert.ok(log.includes('⚠ Later: agy cuts each rule file'), log);
+  } finally {
+    chmodSync(join(denied, '.agents'), 0o755);
+    rmSync(cwd, { recursive: true, force: true });
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 test('fan-out: a Sterling layer refusal (sync-agents exit 2) fails the project and shows the refusal', async () => {
   const cwd = scratchCwd();
   try {
-    const refused = "✗ Sterling layer REFUSED: AGENTS.md would be 27,738 bytes with the Sterling layer, over agy's 24,000-byte cap, so nothing was written and no CLAUDE.md or GEMINI.md was removed.";
+    const refused = "✗ Sterling layer REFUSED: AGENTS.md has a Sterling layer begin marker with no end marker, so nothing was written.";
     const { exec } = fakeExec({ behind: 1, changed: ['packages/store/src/index.ts'], syncStatus: () => 2, syncStdout: `up_to_date: scout\n${refused}\n` });
     const lines = [];
     const report = await runUpdate({ cwd, exec, log: (l) => lines.push(l), projects: [{ name: 'Dome', repo_path: '/tmp/dome' }], opts: {} });
@@ -579,7 +698,7 @@ test('fan-out: after a Sterling layer refusal the Knowledge section is not rewri
     const agents = projectedAgentsMd();
     assert.notEqual(refreshAgentsMdKnowledge(agents, false).text, agents, 'fixture: the handoff-off refresh would rewrite this AGENTS.md');
     writeFileSync(join(dir, 'AGENTS.md'), agents);
-    const refused = "✗ Sterling layer REFUSED: AGENTS.md would be 27,738 bytes with the Sterling layer, over agy's 24,000-byte cap, so nothing was written and no CLAUDE.md or GEMINI.md was removed.";
+    const refused = "✗ Sterling layer REFUSED: AGENTS.md has a Sterling layer begin marker with no end marker, so nothing was written.";
     const { exec } = fakeExec({ behind: 1, changed: ['packages/store/src/index.ts'], syncStatus: () => 2, syncStdout: `up_to_date: scout\n${refused}\n` });
     const lines = [];
     await runUpdate({ cwd, exec, log: (l) => lines.push(l), projects: [{ name: 'Dome', repo_path: dir }], opts: {} });
@@ -1055,7 +1174,7 @@ test('authoring role: retire-host-files runs after the contract stamp for the in
 // Review loop 4 of #329 (ruling R2): a write or safety refusal and a crash of the stamper on the
 // target each fail the update; the retire step still runs last (R1). A stale path is a named skip.
 for (const [label, resultFor, exit, pattern] of [
-  ['a PLANNED_AGENTS_MD_REFUSED (planned file over the cap)', () => ({ status: 'refused', actions: [{ lead: 'AGENTS.md (write)', action: 'PLANNED_AGENTS_MD_REFUSED', file: 'AGENTS.md', detail: "AGENTS.md would be 24,310 bytes with the Sterling layer, over agy's 24,000-byte cap. Nothing in AGENTS.md was changed." }] }), 2, /✗ dome: stamp-contract could not update AGENTS\.md \(PLANNED_AGENTS_MD_REFUSED .*24,310 bytes/],
+  ['a PLANNED_AGENTS_MD_REFUSED (planned file with untrusted markers)', () => ({ status: 'refused', actions: [{ lead: 'AGENTS.md (write)', action: 'PLANNED_AGENTS_MD_REFUSED', file: 'AGENTS.md', detail: "AGENTS.md has a Sterling layer begin marker with no end marker. Nothing in AGENTS.md was changed." }] }), 2, /✗ dome: stamp-contract could not update AGENTS\.md \(PLANNED_AGENTS_MD_REFUSED .*begin marker/],
   ['a WRITE_FAILED_REFUSED', () => ({ status: 'refused', actions: [{ lead: 'AGENTS.md (write)', action: 'WRITE_FAILED_REFUSED', file: 'AGENTS.md', detail: 'AGENTS.md could not be written (EACCES: permission denied).' }] }), 2, /✗ dome: stamp-contract could not update AGENTS\.md \(WRITE_FAILED_REFUSED .*EACCES/],
   ['a crash', () => {
     throw new TypeError('boom');
@@ -1270,7 +1389,7 @@ test('full path, real stamper: a project whose Sterling layer was refused is sta
   try {
     const agents = '# AGENTS.md\n\n## Conduct rules\n\n- A rule of this project.\n\n## Conventions\n\nNone.\n';
     writeFileSync(join(dir, 'AGENTS.md'), agents);
-    const refusedLine = "✗ Sterling layer REFUSED: AGENTS.md would be 24,310 bytes with the Sterling layer, over agy's 24,000-byte cap. Fix it, then rerun /sterling:update.";
+    const refusedLine = "✗ Sterling layer REFUSED: AGENTS.md has a Sterling layer begin marker with no end marker. Fix it, then rerun /sterling:update.";
     const { exec } = fakeExec({ behind: 1, changed: ['packages/store/src/index.ts'], syncStatus: () => 2, syncStdout: `${refusedLine}\n` });
     const rows = [];
     const stamp = (r, o) => {
@@ -1355,9 +1474,9 @@ test('authoring role: an invoking project refused before any write gets no stamp
 });
 
 // Review loop 5 of #329: the authoring update syncs Sterling's own checkout, whose hand-maintained
-// AGENTS.md is close enough to agy's cap that adding the layer would pass it. sync-agents (run for
+// AGENTS.md is large enough that adding the layer takes it past agy's cap. sync-agents (run for
 // real here) leaves a Sterling source tree's AGENTS.md alone, so the update succeeds; the control
-// shows the same file in an ordinary project is refused for the cap.
+// shows the same file in an ordinary project gets the layer written, because no size ever refuses a write.
 test('authoring role: updating a Sterling source tree whose AGENTS.md plus the layer is over the cap succeeds and leaves AGENTS.md byte-identical', async () => {
   const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
   const home = mkdtempSync(join(tmpdir(), 'sterling-update-home-'));
@@ -1385,8 +1504,10 @@ test('authoring role: updating a Sterling source tree whose AGENTS.md plus the l
   try {
     assert.ok(Buffer.byteLength(agents) < 24_000, 'fixture: the hand-maintained file alone is under the cap');
     const refused = realSync(control);
-    assert.equal(refused.status, 2, `control: the layer would push this AGENTS.md over the cap:\n${refused.stdout}${refused.stderr}`);
-    assert.match(refused.stdout, /✗ Sterling layer REFUSED: AGENTS\.md would be [\d,]+ bytes with the Sterling layer, over agy's 24,000-byte cap/);
+    assert.equal(refused.status, 0, `control: the layer is written to an ordinary project's AGENTS.md whatever its size:\n${refused.stdout}${refused.stderr}`);
+    assert.ok(readFileSync(join(control, 'AGENTS.md'), 'utf8').includes('<!-- sterling:begin generated'), 'control: the layer is in the file');
+    assert.ok(Buffer.byteLength(readFileSync(join(control, 'AGENTS.md'), 'utf8')) > 24_000, 'control: the written file crossed 24,000 bytes');
+    assert.doesNotMatch(refused.stdout, /REFUSED|agy cuts/);
 
     const { exec: fake, calls } = fakeExec();
     const exec = (cmd, args, o) => {
@@ -2708,6 +2829,86 @@ test('CLI: an unloadable @sterling/store is a visible exit 2 on the already-curr
     assert.match(out, /project registry unavailable.*@sterling\/store/);
   } finally {
     rmSync(work, { recursive: true, force: true });
+  }
+});
+
+// Decision ef883e31 (re-check CRITICAL): the CLI's loader leaves the running clone out of the
+// fan-out and init --update-ensure prints no size warning, so the clone needs its own check.
+// Pinned through the REAL scripts/update.mjs and a real registry that holds the clone and one
+// sibling: each is warned exactly once.
+test('CLI: an initialized consumer clone with agy set up and AGENTS.md over 24,000 bytes gets exactly one size warning; a registered sibling gets its own, once', async () => {
+  const work = mkdtempSync(join(tmpdir(), 'sterling-update-cli-agycap-'));
+  try {
+    const git = (cwd, ...args) => {
+      const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'init.defaultBranch=main', ...args], { cwd, encoding: 'utf8' });
+      assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+      return r.stdout.trim();
+    };
+    const withAgy = (dir, bytes) => {
+      mkdirSync(join(dir, '.agents', 'agents', 'conductor'), { recursive: true });
+      writeFileSync(join(dir, '.agents', 'agents', 'conductor', 'agent.md'), 'conductor\n');
+      writeFileSync(join(dir, 'AGENTS.md'), 'x'.repeat(bytes));
+    };
+    const seed = join(work, 'seed');
+    mkdirSync(join(seed, 'scripts'), { recursive: true });
+    git(seed, 'init', '-q');
+    writeFileSync(join(seed, '.gitignore'), '.sterling/\n');
+    // The clone's own steps the sibling refresh runs, as stubs that succeed.
+    writeFileSync(join(seed, 'scripts', 'sync-agents.mjs'), "console.log('up_to_date: scout');\n");
+    writeFileSync(join(seed, 'scripts', 'retire-host-files.mjs'), '');
+    withAgy(seed, 24_001);
+    git(seed, 'add', '.');
+    git(seed, 'commit', '-q', '-m', 'seed');
+    git(work, 'clone', '-q', '--bare', seed, 'origin.git');
+    git(work, 'clone', '-q', join(work, 'origin.git'), 'clone');
+    const clone = join(work, 'clone');
+    mkdirSync(join(clone, '.sterling'), { recursive: true });
+    writeFileSync(join(clone, '.sterling', 'config.json'), JSON.stringify({ mode: 'hobby' }));
+    writeFileSync(join(clone, UPDATE_MARKER_RELATIVE_PATH), JSON.stringify({ sha: git(clone, 'rev-parse', 'HEAD'), completed_at: new Date().toISOString() }));
+    const sibling = join(work, 'sibling');
+    mkdirSync(sibling);
+    withAgy(sibling, 30_000);
+
+    const regDb = join(work, 'registry.db');
+    const { ProjectRegistry } = await import('@sterling/store');
+    const registry = new ProjectRegistry(regDb);
+    for (const [name, repo_path] of [['clone', clone], ['sibling', sibling]]) {
+      registry.register({ repo_path, name, stack_tags: [], toolchains: [], sterling_version: null, at: new Date().toISOString() });
+    }
+    registry.close();
+
+    const r = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), '..', 'update.mjs'), '--target', clone, '--no-fetch', '--no-test'], { encoding: 'utf8', timeout: 120_000, env: { ...process.env, STERLING_REGISTRY_DB: regDb, STERLING_UPDATE_REEXEC: '', STERLING_UPDATE_REEXEC_FROM: '', CLAUDE_CONFIG_DIR: join(work, 'claude-config') } });
+    const out = `${r.stdout}${r.stderr}`;
+    assert.equal(r.status, 0, out);
+    assert.match(out, /refreshing 1 registered project/, 'the loader leaves the clone out of the fan-out');
+    const hits = out.split('\n').filter((l) => l.includes('agy cuts each rule file at 24,000 bytes'));
+    assert.equal(hits.length, 2, `one warning each for the clone and the sibling:\n${out}`);
+    assert.equal(hits.filter((l) => l.includes('⚠ Sterling clone: ') && l.includes('AGENTS.md is 24,001 bytes')).length, 1, out);
+    assert.equal(hits.filter((l) => l.includes('⚠ sibling: ') && l.includes('AGENTS.md is 30,000 bytes')).length, 1, out);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+// The clone is never warned twice, even when a project list carries it: the fan-out leaves it to
+// the one clone check.
+test('fan-out: a project list that carries the running clone warns it once, from the clone check', async () => {
+  const cwd = scratchCwd();
+  const sibling = mkdtempSync(join(tmpdir(), 'sterling-update-agycap-sib-'));
+  try {
+    for (const dir of [cwd, sibling]) agySetUp(dir);
+    const { exec } = fakeExec({ behind: 1, changed: ['packages/store/src/index.ts'] });
+    const lines = [];
+    const report = await runUpdate({ cwd, exec, log: (l) => lines.push(l), projects: [{ name: 'Clone', repo_path: cwd }, { name: 'Sib', repo_path: sibling }], opts: {} });
+    const log = lines.join('\n');
+    assert.equal(report.exit, 0, log);
+    const hits = log.split('\n').filter((l) => l.includes('agy cuts each rule file at 24,000 bytes'));
+    assert.equal(hits.length, 2, log);
+    assert.equal(hits.filter((l) => l.includes('⚠ Sterling clone: ')).length, 1, log);
+    assert.equal(hits.filter((l) => l.includes('⚠ Sib: ')).length, 1, log);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+    rmSync(sibling, { recursive: true, force: true });
   }
 });
 

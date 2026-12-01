@@ -275,7 +275,7 @@ if (claudeHost) {
 // counting it would fail every /sterling:update on the machine for one project's choice.
 // Sterling's layer is a generated section of AGENTS.md (decision
 // project-rules-live-in-agents-md-claude-and-gemini-md-hold-only-the-sterling-layer): regenerate it.
-// A layer refusal (an unsafe AGENTS.md, untrusted markers, over agy's cap) is a refusal of this sync
+// A layer refusal (an unsafe AGENTS.md, untrusted markers) is a refusal of this sync
 // (exit 2). No host file is removed here: /sterling:update and the post-update sync run
 // retire-host-files after every AGENTS.md writer. The lines carry the "Sterling layer" prefixes
 // those callers relay.

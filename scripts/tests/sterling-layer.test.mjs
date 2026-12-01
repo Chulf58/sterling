@@ -8,18 +8,17 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { renderAgyText, renderClaudeText } from '../lib/agent-fences.mjs';
 import { renderDomains, renderStackTags } from '../lib/agents-md-facts.mjs';
 import {
-  AGENTS_MD_AGY_CAP_BYTES,
-  AGENTS_MD_MAX_BYTES,
   CLAUDE_BLOCK_MAX_BYTES,
   LAYER_END,
   LayerMarkerError,
+  agyCapWarning,
   applyLayer,
   classifyHostFile,
   plannedAgentsMdRefusal,
@@ -152,14 +151,61 @@ test('AGENTS.md as init renders it for a fresh agy project with a typical name s
     .replaceAll('{{BACKUP_PATH}}', 'configured — see `.sterling/config.json` → `backup_path` (machine-local, deliberately not restated here)')
     .replace('{{CONVENTIONS_SECTION}}', '(grows only via architecture-altering decision records — nothing yet)');
   const rendered = applyLayer(template, section);
-  assert.ok(bytes(rendered) <= AGENTS_MD_MAX_BYTES, `${bytes(rendered)} bytes is over ${AGENTS_MD_MAX_BYTES}`);
+  assert.ok(bytes(rendered) <= 21_000, `${bytes(rendered)} bytes is over 21,000`);
   const longName = 'p'.repeat(100);
   const long = applyLayer(template.replaceAll('a-project-with-a-fairly-long-name', longName), section);
   assert.ok(long.includes(longName));
-  assert.ok(bytes(long) < AGENTS_MD_AGY_CAP_BYTES, `${bytes(long)} bytes with a 100-character name`);
+  assert.ok(bytes(long) < 24_000, `${bytes(long)} bytes with a 100-character name`);
   assert.equal(plannedAgentsMdRefusal(long, section), null);
-  assert.equal(AGENTS_MD_MAX_BYTES, 21_000);
-  assert.equal(AGENTS_MD_AGY_CAP_BYTES, 24_000);
+});
+
+// GitHub #342, decision ef883e31: Sterling never refuses a write over size. The one size
+// message is a warning for a project that has agy set up.
+const withAgy = (dir) => {
+  mkdirSync(join(dir, '.agents', 'agents', 'conductor'), { recursive: true });
+  writeFileSync(join(dir, '.agents', 'agents', 'conductor', 'agent.md'), 'conductor\n');
+  return dir;
+};
+
+test('agyCapWarning is one line only when agy is set up and AGENTS.md is over 24,000 bytes', () => {
+  const plain = project({ agents: '# P\n' });
+  assert.equal(agyCapWarning(plain, 30_000), null, 'no agy, over the limit: no warning');
+  const agy = withAgy(project({ agents: '# P\n' }));
+  assert.equal(agyCapWarning(agy, 24_000), null, 'exactly 24,000 bytes fits');
+  assert.equal(agyCapWarning(agy, 23_000), null);
+  const warning = agyCapWarning(agy, 30_000);
+  assert.equal(warning, 'agy cuts each rule file at 24,000 bytes; AGENTS.md is 30,000 bytes, so agy will not see the end of it.');
+  assert.equal(warning.includes('\n'), false);
+});
+
+test('agyCapWarning needs the conductor path to be a regular file and measures only a regular AGENTS.md', () => {
+  const big = 'x'.repeat(30_000);
+  const dirAtPath = project({ agents: big });
+  mkdirSync(join(dirAtPath, '.agents', 'agents', 'conductor', 'agent.md'), { recursive: true });
+  assert.equal(agyCapWarning(dirAtPath), null, 'a directory at the conductor path is not agy being set up');
+  const linkedAgents = withAgy(project());
+  const elsewhere = join(tmp(), 'big.md');
+  writeFileSync(elsewhere, big);
+  symlinkSync(elsewhere, join(linkedAgents, 'AGENTS.md'));
+  assert.equal(agyCapWarning(linkedAgents), null, 'a symlinked AGENTS.md is never measured');
+  assert.equal(agyCapWarning(withAgy(project({ agents: big }))).includes('30,000 bytes'), true, 'control: a regular file is measured from disk');
+});
+
+test('agyCapWarning: a path that is a file or has a file in the way is not applicable, a probe error is a short note, never a throw', (t) => {
+  const asFile = join(tmp(), 'registered-as-file');
+  writeFileSync(asFile, 'x');
+  assert.equal(agyCapWarning(asFile), null, 'ENOTDIR');
+  assert.equal(agyCapWarning(join(tmp(), 'no-such-project')), null, 'ENOENT');
+  if (process.getuid?.() === 0) return t.skip('root reads through a mode-000 directory');
+  const dir = withAgy(project({ agents: 'x'.repeat(30_000) }));
+  chmodSync(join(dir, '.agents'), 0o000);
+  try {
+    const note = agyCapWarning(dir);
+    assert.match(note, /^could not check AGENTS\.md against agy's limit \(EACCES\)$/);
+    assert.doesNotMatch(note, /agy cuts/);
+  } finally {
+    chmodSync(join(dir, '.agents'), 0o755);
+  }
 });
 
 test('the Claude Code session block is at most 2,000 bytes', () => {
@@ -370,29 +416,29 @@ test('syncLayer on broken markers leaves AGENTS.md untouched and keeps a pure CL
   const broken = `# P\n\n${readLayerSection(repo).split('\n')[0]}\n\nno end\n`;
   const dir = project({ agents: broken });
   writeFileSync(join(dir, 'CLAUDE.md'), claudeRender());
-  syncThenRetire(dir);
+  const { lines, refused } = syncThenRetire(dir);
   assert.equal(read(dir, 'AGENTS.md'), broken);
   assert.equal(read(dir, 'CLAUDE.md'), claudeRender());
-});
-
-test('syncLayer refuses an AGENTS.md that would pass agy\'s 24,000-byte cap: nothing written, nothing removed', () => {
-  const rule = '- **Project rule.** A long project rule that this project keeps in its AGENTS.md file.\n';
-  const agents = `# P\n\n${rule.repeat(Math.ceil(20_412 / bytes(rule)))}`.slice(0, 20_412);
-  const dir = project({ agents });
-  writeFileSync(join(dir, 'CLAUDE.md'), claudeRender());
-  syncThenRetire(dir);
-  assert.equal(read(dir, 'AGENTS.md'), agents, 'AGENTS.md unchanged');
-  assert.equal(read(dir, 'CLAUDE.md'), claudeRender(), 'CLAUDE.md kept');
-});
-
-test('syncLayer reports refusals and kept files with the prefixes /sterling:update relays, and counts the refusal', () => {
-  const rule = '- **Project rule.** A long project rule that this project keeps in its AGENTS.md file.\n';
-  const dir = project({ agents: `# P\n\n${rule.repeat(260)}` });
-  writeFileSync(join(dir, 'CLAUDE.md'), claudeRender());
-  const { lines, refused } = syncThenRetire(dir);
-  assert.equal(refused, 1);
-  assert.ok(lines.some((l) => /^✗ Sterling layer REFUSED: AGENTS\.md would be [\d,]+ bytes .*over agy's 24,000-byte cap/.test(l)), lines.join('\n'));
+  assert.equal(refused, 1, lines.join('\n'));
+  assert.ok(lines.some((l) => l.startsWith('✗ Sterling layer REFUSED: ')), `the prefix /sterling:update and the post-update sync relay:\n${lines.join('\n')}`);
   assert.ok(lines.some((l) => /^⚠ Sterling layer: CLAUDE\.md was not checked for removal/.test(l)), lines.join('\n'));
+});
+
+test('syncLayer writes the layer into an AGENTS.md that ends up over 24,000 bytes, with or without agy, and prints no size line', () => {
+  const rule = '- **Project rule.** A long project rule that this project keeps in its AGENTS.md file.\n';
+  const agents = `# P\n\n${rule.repeat(Math.ceil(30_000 / bytes(rule)))}`;
+  for (const agy of [false, true]) {
+    const dir = project({ agents });
+    if (agy) withAgy(dir);
+    writeFileSync(join(dir, 'CLAUDE.md'), claudeRender());
+    const { lines, refused } = syncThenRetire(dir);
+    assert.equal(refused, 0, lines.join('\n'));
+    assert.ok(read(dir, 'AGENTS.md').includes(readLayerSection(repo)), `layer written (agy: ${agy})`);
+    assert.ok(read(dir, 'AGENTS.md').startsWith(agents), 'project text kept');
+    assert.ok(bytes(read(dir, 'AGENTS.md')) > 24_000);
+    assert.equal(lines.some((l) => /REFUSED|agy cuts|24,000/.test(l)), false, lines.join('\n'));
+    assert.equal(existsSync(join(dir, 'CLAUDE.md')), false, 'the pure CLAUDE.md is retired once the layer is verified');
+  }
 });
 
 test('syncLayer regenerates the section, preserves project rules outside the markers byte for byte and retires a pure CLAUDE.md', () => {
@@ -499,15 +545,16 @@ test('syncLayer refuses an AGENTS.md hard-linked to another file, leaving both u
 });
 
 // Review loop 3 of #329 (ruling C): each writer checks the exact bytes it writes.
-test('plannedAgentsMdRefusal judges exactly the bytes given: a file with a large stale section over the cap is refused even though the current layer would fit', () => {
+test('plannedAgentsMdRefusal judges only the markers, never the size: a file over 24,000 bytes is accepted, untrusted markers are not', () => {
   const section = readLayerSection(repo);
   const stale = section.replace(LAYER_END, `${'- **Old generated rule.** Text a newer layer dropped.\n'.repeat(400)}${LAYER_END}`);
   const text = `# P\n\n${stale}\n`;
-  assert.ok(bytes(text) > AGENTS_MD_AGY_CAP_BYTES && bytes(applyLayer(text, section)) < AGENTS_MD_AGY_CAP_BYTES, 'fixture');
-  assert.match(plannedAgentsMdRefusal(text), /over agy's 24,000-byte cap/);
-  assert.equal(plannedAgentsMdRefusal(applyLayer(text, section)), null);
-  const filler = `# P\n\n${'- **Rule.** Project text.\n'.repeat(700)}`;
-  assert.equal(plannedAgentsMdRefusal(filler), null, 'a file under the cap as written is accepted as written');
+  assert.ok(bytes(text) > 24_000, 'fixture');
+  assert.equal(plannedAgentsMdRefusal(text), null);
+  const filler = `# P\n\n${'- **Rule.** Project text.\n'.repeat(1_200)}`;
+  assert.ok(bytes(filler) > 24_000, 'fixture');
+  assert.equal(plannedAgentsMdRefusal(filler), null);
+  assert.match(plannedAgentsMdRefusal(`# P\n\n${section.split('\n')[0]}\n\nno end\n`), /.+/);
 });
 
 test('syncLayer alone removes no host file: retirement is retireAfterWriters, after every writer', () => {
@@ -519,13 +566,14 @@ test('syncLayer alone removes no host file: retirement is retireAfterWriters, af
   assert.equal(existsSync(join(dir, 'CLAUDE.md')), false);
 });
 
-test('retireAfterWriters keeps a pure CLAUDE.md when AGENTS.md on disk is over agy\'s cap', () => {
+test('retireAfterWriters retires a pure CLAUDE.md when AGENTS.md on disk holds the layer, however large the file is', () => {
   const section = readLayerSection(repo);
-  const dir = project({ agents: `# P\n\n${'- **Rule.** Project text.\n'.repeat(700)}\n${section}\n` });
+  const dir = project({ agents: `# P\n\n${'- **Rule.** Project text.\n'.repeat(1_200)}\n${section}\n` });
   writeFileSync(join(dir, 'CLAUDE.md'), claudeRender());
+  assert.ok(bytes(read(dir, 'AGENTS.md')) > 24_000, 'fixture');
   const { lines } = retireAfterWriters({ projectDir: dir, pluginRoot: repo });
-  assert.ok(lines.some((l) => /over agy's 24,000-byte cap/.test(l)), lines.join('\n'));
-  assert.equal(read(dir, 'CLAUDE.md'), claudeRender());
+  assert.ok(lines.some((l) => /^Sterling layer: CLAUDE\.md removed/.test(l)), lines.join('\n'));
+  assert.equal(existsSync(join(dir, 'CLAUDE.md')), false);
 });
 
 // Review loop 4 of #329. R8: when a later unlink fails, the receipt of a file already removed is

@@ -6,9 +6,9 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { load } from 'js-yaml';
 import { ProjectRegistry } from '@sterling/store';
@@ -366,6 +366,78 @@ test('post-update sync on agy: an agy-only project runs sync-agents and stamp-co
     assert.equal(existsSync(join(proj, 'GEMINI.md')), false, 'no GEMINI.md is written');
     assert.equal(existsSync(join(proj, 'CLAUDE.md')), false, 'no CLAUDE.md is written');
     assert.ok(existsSync(join(proj, '.agents', 'agents', 'conductor', 'agent.md')));
+  } finally {
+    for (const k of keys) if (saved[k] === undefined) delete process.env[k];
+    else process.env[k] = saved[k];
+  }
+});
+
+// The retained-GEMINI.md notice reaches the OpenCode start-up relay: it never carries agy's size limit.
+test('post-update sync on opencode: a non-agy project with a hand-written GEMINI.md gets the retained notice and no 24,000-byte text', async () => {
+  const { proj, regDb } = agyOnlyProject();
+  mkdirSync(join(proj, '.sterling'));
+  writeFileSync(join(proj, '.sterling', 'config.json'), JSON.stringify({ mode: 'hobby' }));
+  writeFileSync(join(proj, 'AGENTS.md'), `${readFileSync(join(proj, 'AGENTS.md'), 'utf8')}\n${'- **A rule.** Kept as written.\n'.repeat(1_000)}`);
+  writeFileSync(join(proj, 'GEMINI.md'), '# Our own rules\n\nHand-written; not Sterling text.\n');
+  const keys = ['STERLING_REGISTRY_DB', 'STERLING_CLAUDE_PROBE', 'STERLING_AGY_SETUP_DISABLE', 'STERLING_OPENCODE_SETUP_DISABLE'];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  Object.assign(process.env, { STERLING_REGISTRY_DB: regDb, STERLING_CLAUDE_PROBE: 'absent', STERLING_AGY_SETUP_DISABLE: '1', STERLING_OPENCODE_SETUP_DISABLE: '1' });
+  try {
+    const result = await runPostUpdateSteps(repo, proj, runStepSync, 'opencode');
+    assert.ok(readFileSync(join(proj, 'AGENTS.md'), 'utf8').length > 24_000, 'fixture: AGENTS.md is over 24,000 bytes');
+    assert.equal(existsSync(join(proj, '.agents', 'agents', 'conductor', 'agent.md')), false, 'fixture: no agy set up');
+    const retained = result.layer.filter((l) => l.startsWith('⚠ Sterling layer: GEMINI.md'));
+    assert.equal(retained.length, 1, JSON.stringify(result.layer));
+    assert.doesNotMatch(JSON.stringify(result), /24,000|agy cuts|byte limit/);
+  } finally {
+    for (const k of keys) if (saved[k] === undefined) delete process.env[k];
+    else process.env[k] = saved[k];
+  }
+});
+
+// The same relay on a SUCCESSFUL OpenCode post-update: the Sterling-full agents are written (a
+// stand-in `opencode` in the fixture home, every OpenCode and XDG dir under it), stamp-contract
+// runs, and the result still carries the retained notice and no size text.
+test('post-update sync on opencode: a successful sync stamps the project, relays the retained GEMINI.md notice and carries no size text', { skip: process.platform === 'win32' }, async () => {
+  const { proj, regDb } = agyOnlyProject();
+  mkdirSync(join(proj, '.sterling'));
+  writeFileSync(join(proj, '.sterling', 'config.json'), JSON.stringify({ mode: 'hobby' }));
+  writeFileSync(join(proj, 'AGENTS.md'), `${readFileSync(join(proj, 'AGENTS.md'), 'utf8')}\n${'- **A rule.** Kept as written.\n'.repeat(1_000)}`);
+  writeFileSync(join(proj, 'GEMINI.md'), '# Our own rules\n\nHand-written; not Sterling text.\n');
+  const home = tmp('sterling-agy-oc-home-');
+  const bin = join(home, '.opencode', 'bin');
+  mkdirSync(bin, { recursive: true });
+  const hit = join(home, 'fake-opencode-ran');
+  writeFileSync(join(bin, 'opencode'), '#!/bin/sh\ntouch "$HOME/fake-opencode-ran"\necho 2.0.30\n');
+  chmodSync(join(bin, 'opencode'), 0o755);
+  const set = {
+    STERLING_REGISTRY_DB: regDb, STERLING_CLAUDE_PROBE: 'absent', STERLING_AGY_SETUP_DISABLE: '1',
+    // Prepended, so the fake wins over any real opencode while git and the rest stay reachable.
+    HOME: home, PATH: [bin, process.env.PATH ?? ''].filter(Boolean).join(delimiter),
+    XDG_CONFIG_HOME: join(home, '.config'), XDG_CACHE_HOME: join(home, '.cache'), XDG_STATE_HOME: join(home, '.state'), XDG_DATA_HOME: join(home, '.data'),
+  };
+  const unset = ['STERLING_OPENCODE_SETUP_DISABLE', 'OPENCODE', 'OPENCODE_SESSION_ID', 'OPENCODE_CONFIG_DIR'];
+  const keys = [...Object.keys(set), ...unset];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  Object.assign(process.env, set);
+  for (const k of unset) delete process.env[k];
+  const steps = [];
+  const runStep = (root, name, args) => {
+    steps.push(name);
+    return runStepSync(root, name, args);
+  };
+  try {
+    const result = await runPostUpdateSteps(repo, proj, runStep, 'opencode');
+    assert.equal(result.ok, true, result.detail);
+    assert.deepEqual(steps, ['sync-agents.mjs', 'stamp-contract.mjs', 'retire-host-files.mjs'], 'stamping ran, then retirement');
+    assert.equal(result.drift, false, result.driftOut);
+    assert.ok(existsSync(hit), 'the fake opencode answered the probe, not a real one');
+    assert.ok(existsSync(join(proj, '.opencode', 'agents', 'sterling', 'conductor.md')), 'the OpenCode agents were written');
+    assert.ok(readFileSync(join(proj, 'AGENTS.md'), 'utf8').length > 24_000, 'fixture: AGENTS.md is over 24,000 bytes');
+    assert.equal(existsSync(join(proj, '.agents', 'agents', 'conductor', 'agent.md')), false, 'fixture: no agy set up');
+    const retained = result.layer.filter((l) => l.startsWith('⚠ Sterling layer: GEMINI.md'));
+    assert.equal(retained.length, 1, JSON.stringify(result.layer));
+    assert.doesNotMatch(JSON.stringify(result), /24,000|agy cuts|byte limit/);
   } finally {
     for (const k of keys) if (saved[k] === undefined) delete process.env[k];
     else process.env[k] = saved[k];
