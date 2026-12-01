@@ -546,10 +546,40 @@ test('fan-out: the retire step\'s receipts (a kept CLAUDE.md, a removed GEMINI.m
   }
 });
 
+// GitHub #342, decision ef883e31: the one size message is a warning at update, only for a project
+// that has agy set up and whose AGENTS.md is over 24,000 bytes.
+for (const [label, withAgy, size, warns] of [
+  ['no agy, 30 KB AGENTS.md: no size warning', false, 30_000, false],
+  ['agy set up, 30 KB AGENTS.md: exactly one warning, exit 0', true, 30_000, true],
+  ['agy set up, AGENTS.md under 24,000 bytes: no warning', true, 2_000, false],
+]) {
+  test(`fan-out: ${label}`, async () => {
+    const cwd = scratchCwd();
+    const dir = mkdtempSync(join(tmpdir(), 'sterling-update-agycap-'));
+    try {
+      writeFileSync(join(dir, 'AGENTS.md'), 'x'.repeat(size));
+      if (withAgy) {
+        mkdirSync(join(dir, '.agents', 'agents', 'conductor'), { recursive: true });
+        writeFileSync(join(dir, '.agents', 'agents', 'conductor', 'agent.md'), 'conductor\n');
+      }
+      const { exec } = fakeExec({ behind: 1, changed: ['packages/store/src/index.ts'] });
+      const lines = [];
+      const report = await runUpdate({ cwd, exec, log: (l) => lines.push(l), projects: [{ name: 'Dome', repo_path: dir }], opts: {} });
+      assert.equal(report.exit, 0, lines.join('\n'));
+      const hits = lines.join('\n').split('\n').filter((l) => l.includes('agy cuts each rule file at 24,000 bytes'));
+      assert.equal(hits.length, warns ? 1 : 0, lines.join('\n'));
+      if (warns) assert.ok(hits[0].includes('AGENTS.md is 30,000 bytes, so agy will not see the end of it.'), hits[0]);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
 test('fan-out: a Sterling layer refusal (sync-agents exit 2) fails the project and shows the refusal', async () => {
   const cwd = scratchCwd();
   try {
-    const refused = "✗ Sterling layer REFUSED: AGENTS.md would be 27,738 bytes with the Sterling layer, over agy's 24,000-byte cap, so nothing was written and no CLAUDE.md or GEMINI.md was removed.";
+    const refused = "✗ Sterling layer REFUSED: AGENTS.md has a Sterling layer begin marker with no end marker, so nothing was written.";
     const { exec } = fakeExec({ behind: 1, changed: ['packages/store/src/index.ts'], syncStatus: () => 2, syncStdout: `up_to_date: scout\n${refused}\n` });
     const lines = [];
     const report = await runUpdate({ cwd, exec, log: (l) => lines.push(l), projects: [{ name: 'Dome', repo_path: '/tmp/dome' }], opts: {} });
@@ -579,7 +609,7 @@ test('fan-out: after a Sterling layer refusal the Knowledge section is not rewri
     const agents = projectedAgentsMd();
     assert.notEqual(refreshAgentsMdKnowledge(agents, false).text, agents, 'fixture: the handoff-off refresh would rewrite this AGENTS.md');
     writeFileSync(join(dir, 'AGENTS.md'), agents);
-    const refused = "✗ Sterling layer REFUSED: AGENTS.md would be 27,738 bytes with the Sterling layer, over agy's 24,000-byte cap, so nothing was written and no CLAUDE.md or GEMINI.md was removed.";
+    const refused = "✗ Sterling layer REFUSED: AGENTS.md has a Sterling layer begin marker with no end marker, so nothing was written.";
     const { exec } = fakeExec({ behind: 1, changed: ['packages/store/src/index.ts'], syncStatus: () => 2, syncStdout: `up_to_date: scout\n${refused}\n` });
     const lines = [];
     await runUpdate({ cwd, exec, log: (l) => lines.push(l), projects: [{ name: 'Dome', repo_path: dir }], opts: {} });
@@ -1055,7 +1085,7 @@ test('authoring role: retire-host-files runs after the contract stamp for the in
 // Review loop 4 of #329 (ruling R2): a write or safety refusal and a crash of the stamper on the
 // target each fail the update; the retire step still runs last (R1). A stale path is a named skip.
 for (const [label, resultFor, exit, pattern] of [
-  ['a PLANNED_AGENTS_MD_REFUSED (planned file over the cap)', () => ({ status: 'refused', actions: [{ lead: 'AGENTS.md (write)', action: 'PLANNED_AGENTS_MD_REFUSED', file: 'AGENTS.md', detail: "AGENTS.md would be 24,310 bytes with the Sterling layer, over agy's 24,000-byte cap. Nothing in AGENTS.md was changed." }] }), 2, /✗ dome: stamp-contract could not update AGENTS\.md \(PLANNED_AGENTS_MD_REFUSED .*24,310 bytes/],
+  ['a PLANNED_AGENTS_MD_REFUSED (planned file with untrusted markers)', () => ({ status: 'refused', actions: [{ lead: 'AGENTS.md (write)', action: 'PLANNED_AGENTS_MD_REFUSED', file: 'AGENTS.md', detail: "AGENTS.md has a Sterling layer begin marker with no end marker. Nothing in AGENTS.md was changed." }] }), 2, /✗ dome: stamp-contract could not update AGENTS\.md \(PLANNED_AGENTS_MD_REFUSED .*begin marker/],
   ['a WRITE_FAILED_REFUSED', () => ({ status: 'refused', actions: [{ lead: 'AGENTS.md (write)', action: 'WRITE_FAILED_REFUSED', file: 'AGENTS.md', detail: 'AGENTS.md could not be written (EACCES: permission denied).' }] }), 2, /✗ dome: stamp-contract could not update AGENTS\.md \(WRITE_FAILED_REFUSED .*EACCES/],
   ['a crash', () => {
     throw new TypeError('boom');
@@ -1270,7 +1300,7 @@ test('full path, real stamper: a project whose Sterling layer was refused is sta
   try {
     const agents = '# AGENTS.md\n\n## Conduct rules\n\n- A rule of this project.\n\n## Conventions\n\nNone.\n';
     writeFileSync(join(dir, 'AGENTS.md'), agents);
-    const refusedLine = "✗ Sterling layer REFUSED: AGENTS.md would be 24,310 bytes with the Sterling layer, over agy's 24,000-byte cap. Fix it, then rerun /sterling:update.";
+    const refusedLine = "✗ Sterling layer REFUSED: AGENTS.md has a Sterling layer begin marker with no end marker. Fix it, then rerun /sterling:update.";
     const { exec } = fakeExec({ behind: 1, changed: ['packages/store/src/index.ts'], syncStatus: () => 2, syncStdout: `${refusedLine}\n` });
     const rows = [];
     const stamp = (r, o) => {
@@ -1355,9 +1385,9 @@ test('authoring role: an invoking project refused before any write gets no stamp
 });
 
 // Review loop 5 of #329: the authoring update syncs Sterling's own checkout, whose hand-maintained
-// AGENTS.md is close enough to agy's cap that adding the layer would pass it. sync-agents (run for
+// AGENTS.md is large enough that adding the layer takes it past agy's cap. sync-agents (run for
 // real here) leaves a Sterling source tree's AGENTS.md alone, so the update succeeds; the control
-// shows the same file in an ordinary project is refused for the cap.
+// shows the same file in an ordinary project gets the layer written, because no size ever refuses a write.
 test('authoring role: updating a Sterling source tree whose AGENTS.md plus the layer is over the cap succeeds and leaves AGENTS.md byte-identical', async () => {
   const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
   const home = mkdtempSync(join(tmpdir(), 'sterling-update-home-'));
@@ -1385,8 +1415,9 @@ test('authoring role: updating a Sterling source tree whose AGENTS.md plus the l
   try {
     assert.ok(Buffer.byteLength(agents) < 24_000, 'fixture: the hand-maintained file alone is under the cap');
     const refused = realSync(control);
-    assert.equal(refused.status, 2, `control: the layer would push this AGENTS.md over the cap:\n${refused.stdout}${refused.stderr}`);
-    assert.match(refused.stdout, /✗ Sterling layer REFUSED: AGENTS\.md would be [\d,]+ bytes with the Sterling layer, over agy's 24,000-byte cap/);
+    assert.equal(refused.status, 0, `control: the layer is written to an ordinary project's AGENTS.md whatever its size:\n${refused.stdout}${refused.stderr}`);
+    assert.ok(readFileSync(join(control, 'AGENTS.md'), 'utf8').includes('<!-- sterling:begin generated'), 'control: the layer is in the file');
+    assert.doesNotMatch(refused.stdout, /REFUSED|agy cuts/);
 
     const { exec: fake, calls } = fakeExec();
     const exec = (cmd, args, o) => {

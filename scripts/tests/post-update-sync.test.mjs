@@ -1395,7 +1395,7 @@ test('OpenCode sync: a pending file that cannot be removed is said once; the roo
 // sees, and a layer refusal is a failed sync that never advances the marker.
 const LAYER_KEPT = "⚠ Sterling layer: CLAUDE.md holds text that is not Sterling's generated layer, so it was kept. Claude Code ignores AGENTS.md (including the Sterling layer) while a CLAUDE.md exists. Move your rules into AGENTS.md outside the sterling:begin/sterling:end markers, then delete CLAUDE.md.";
 const LAYER_REMOVED = "Sterling layer: GEMINI.md removed — held only Sterling's generated text; the layer now lives in AGENTS.md";
-const LAYER_REFUSED = "✗ Sterling layer REFUSED: AGENTS.md would be 27,738 bytes with the Sterling layer, over agy's 24,000-byte cap, so nothing was written and no CLAUDE.md or GEMINI.md was removed.";
+const LAYER_REFUSED = "✗ Sterling layer REFUSED: AGENTS.md has a Sterling layer begin marker with no end marker, so nothing was written.";
 
 test('postUpdateSync: a kept CLAUDE.md and a removed GEMINI.md from the retire step are named in the banner and the context, and the marker advances', async () => {
   const plugin = makePluginRoot();
@@ -1502,15 +1502,15 @@ test('postUpdateSync: refusal reasons that sit far above the tail are still name
   const r = await postUpdateSync({ root: plugin, project, host: 'claude', runStep });
   assert.equal(r.outcome, 'failed');
   assert.ok(r.warning.includes(agentRefusal), r.warning);
-  assert.match(r.warning, /REFUSED the Sterling layer in AGENTS\.md \(exit 2\):.*over agy's 24,000-byte cap/);
+  assert.match(r.warning, /REFUSED the Sterling layer in AGENTS\.md \(exit 2\):.*begin marker with no end marker/);
   assert.ok(!r.warning.includes('role-19'), 'the classified reasons replace the tail');
   assert.equal(markerOf(project), '0.0.1\n');
 });
 
-test('postUpdateSync: a stamp-contract refusal to update AGENTS.md (planned file over the cap) fails the sync, names the reason and leaves the marker; the retire step still runs last', async () => {
+test('postUpdateSync: a stamp-contract refusal to update AGENTS.md (planned file with untrusted markers) fails the sync, names the reason and leaves the marker; the retire step still runs last', async () => {
   const plugin = makePluginRoot();
   const project = makeProject({ marker: '0.0.1', store: false });
-  const contractOut = `✗ p (${project}/AGENTS.md)\n    inserted  - **Lint and tests before done.**…\n    PLANNED_AGENTS_MD_REFUSED  AGENTS.md (write)…\n      AGENTS.md would be 24,310 bytes with the Sterling layer, over agy's 24,000-byte cap. Nothing in AGENTS.md was changed.\n\nINSERTS APPLIED — 1 project(s) processed, 0 already in sync, 1 refusal(s).\n`;
+  const contractOut = `✗ p (${project}/AGENTS.md)\n    inserted  - **Lint and tests before done.**…\n    PLANNED_AGENTS_MD_REFUSED  AGENTS.md (write)…\n      AGENTS.md has a Sterling layer begin marker with no end marker. Nothing in AGENTS.md was changed.\n\nINSERTS APPLIED — 1 project(s) processed, 0 already in sync, 1 refusal(s).\n`;
   const calls = [];
   const runStep = async (root, name) => {
     calls.push(name);
@@ -1520,7 +1520,7 @@ test('postUpdateSync: a stamp-contract refusal to update AGENTS.md (planned file
   };
   const r = await postUpdateSync({ root: plugin, project, host: 'claude', runStep });
   assert.equal(r.outcome, 'failed');
-  assert.match(r.warning, /stamp-contract could not update AGENTS\.md \(PLANNED_AGENTS_MD_REFUSED .*24,310 bytes/);
+  assert.match(r.warning, /stamp-contract could not update AGENTS\.md \(PLANNED_AGENTS_MD_REFUSED .*begin marker/);
   assert.deepEqual(calls, ['sync-agents.mjs', 'stamp-contract.mjs', 'retire-host-files.mjs']);
   assert.equal(markerOf(project), '0.0.1\n');
 });

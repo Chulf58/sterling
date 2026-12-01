@@ -34,7 +34,7 @@ import { ensureUpdateLauncher, UPDATE_LAUNCHER_NAME } from './update-launcher.mj
 import { ensureConsumerCheckLauncher, CONSUMER_CHECK_LAUNCHER_NAME } from './consumer-checks.mjs';
 import { readHandoffSetting, handoffUnmaintainedNotice, HandoffSettingError, HANDOFF_OFF_DETAIL, isSterlingClone } from './handoff-projection.mjs';
 import { refreshAgentsMdKnowledge } from './agents-md-facts.mjs';
-import { LayerMarkerError, readAgentsMd, writeAgentsMdChecked } from './sterling-layer.mjs';
+import { LayerMarkerError, agyCapWarning, readAgentsMd, writeAgentsMdChecked } from './sterling-layer.mjs';
 import { stampResultFailures } from './stamp-outcome.mjs';
 import { stampProjects, stampRefusalCount, stampResultLines, stampSummaryLine } from './stamp-projects.mjs';
 import { looksLikeSterlingSourceTree } from './sterling-source-tree.mjs';
@@ -933,7 +933,7 @@ export async function runUpdate({ cwd, exec = defaultExec, stamp = stampProjects
       // (GitHub #218); a shipped-wording section is flipped to match, a hand-edited one is left
       // and named. A Sterling clone has its own projections and keeps the projection wording.
       // After a layer refusal nothing else writes AGENTS.md; otherwise the rewrite goes through the
-      // same checks as the layer (a plain file, and the whole planned file under agy's cap).
+      // same checks as the layer (a plain file, and trusted markers on the whole planned file).
       // A sync-agents run that did not succeed (an I/O error writing the layer exits 1 with no
       // refusal line) also leaves the layer unconfirmed: the contract step only checks this row.
       // The Knowledge pass skips its write on the same guard; the project is already failed above.
@@ -1070,6 +1070,9 @@ export async function runUpdate({ cwd, exec = defaultExec, stamp = stampProjects
         log(`  ✗ ${p.name}: retire-host-files failed (exit ${r.status}): ${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-3).join(' | ')}`);
         fail(r.status === 2 ? 2 : 1);
       }
+      // The one size message (decision ef883e31): a warning, only for a project with agy set up.
+      const sizeWarning = agyCapWarning(p.repo_path);
+      if (sizeWarning) log(`  ⚠ ${p.name}: ${sizeWarning}`);
     }
   };
   // THE CONTRACT STEP (decision 329-rebuild-how-sterling-update-stamps-sibling-projects-as-o): one

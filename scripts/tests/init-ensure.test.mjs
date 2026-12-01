@@ -959,24 +959,42 @@ test('init: broken layer markers in AGENTS.md leave AGENTS.md byte-identical and
   }
 });
 
-test('init: an AGENTS.md that would pass agy\'s 24,000-byte cap with the layer is not written, and a pure CLAUDE.md is kept', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'sterling-ensure-'));
-  try {
-    const rule = '- **Project rule.** A long project rule that this project keeps in its AGENTS.md file.\n';
-    const agents = `# Ours\n\n${rule.repeat(Math.ceil(20_412 / Buffer.byteLength(rule)))}`.slice(0, 20_412);
-    writeFileSync(join(dir, 'AGENTS.md'), agents);
-    writeFileSync(join(dir, 'CLAUDE.md'), pureClaude('ensure-target'));
-    const r = init(dir, FRESH_FLAGS);
-    assert.equal(r.code, 0, r.stderr);
-    assert.equal(readFileSync(join(dir, 'AGENTS.md'), 'utf8'), agents, 'nothing written');
-    assert.equal(readFileSync(join(dir, 'CLAUDE.md'), 'utf8'), pureClaude('ensure-target'), 'nothing removed');
-    assert.match(r.stdout, /^AGENTS\.md\s+manual\s+AGENTS\.md would be [\d,]+ bytes with the Sterling layer, over agy's 24,000-byte cap/m);
-    assert.equal(existsSync(join(dir, '.sterling', 'synced-version')), false, 'no sync marker while the layer is refused');
-    assert.equal(existsSync(join(dir, '.sterling', 'synced-layer-version')), false, 'and no layer receipt');
-  } finally {
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-  }
-});
+// GitHub #342, decision ef883e31: init never refuses a write over size; it warns once, only for a
+// project that has agy set up (.agents/agents/conductor/agent.md).
+const bigAgents = (n) => {
+  const rule = '- **Project rule.** A long project rule that this project keeps in its AGENTS.md file.\n';
+  return `# Ours\n\n${rule.repeat(Math.ceil(n / Buffer.byteLength(rule)))}`.slice(0, n);
+};
+const agyWarningLines = (out) => out.split('\n').filter((l) => l.includes('agy cuts each rule file at 24,000 bytes'));
+for (const [label, withAgy, size, warns] of [
+  ['without agy, writes the layer into a 30 KB AGENTS.md and prints no warning', false, 30_000, false],
+  ['with agy, writes the layer into a 30 KB AGENTS.md and prints exactly one warning', true, 30_000, true],
+  ['with agy, prints no warning while AGENTS.md stays under 24,000 bytes', true, 1_000, false],
+]) {
+  test(`init: ${label}; a pure CLAUDE.md is retired`, () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sterling-ensure-'));
+    try {
+      const agents = bigAgents(size);
+      writeFileSync(join(dir, 'AGENTS.md'), agents);
+      writeFileSync(join(dir, 'CLAUDE.md'), pureClaude('ensure-target'));
+      if (withAgy) {
+        mkdirSync(join(dir, '.agents', 'agents', 'conductor'), { recursive: true });
+        writeFileSync(join(dir, '.agents', 'agents', 'conductor', 'agent.md'), 'conductor\n');
+      }
+      const r = init(dir, FRESH_FLAGS);
+      assert.equal(r.code, 0, r.stderr);
+      const written = readFileSync(join(dir, 'AGENTS.md'), 'utf8');
+      assert.ok(written.startsWith(agents) && written.includes('<!-- sterling:begin generated'), 'the layer is written after the project text');
+      assert.equal(existsSync(join(dir, 'CLAUDE.md')), false, 'the pure CLAUDE.md is removed');
+      assert.doesNotMatch(r.stdout, /would be [\d,]+ bytes with the Sterling layer|over agy's/);
+      const lines = agyWarningLines(r.stdout + r.stderr);
+      assert.equal(lines.length, warns ? 1 : 0, r.stdout);
+      if (warns) assert.ok(lines[0].includes(`AGENTS.md is ${Buffer.byteLength(written).toLocaleString('en-US')} bytes, so agy will not see the end of it.`), lines[0]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  });
+}
 
 // #329 fix round: a Sterling source tree's instruction files are hand-maintained (decision
 // a-sterling-source-checkout-s-agents-md-is-hand-maintained-up). init, and the --update-ensure pass
