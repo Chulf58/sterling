@@ -416,7 +416,7 @@ export function stampProjects(rows, { repoRoot, apply = false, applyInserts = fa
     if (rowWrites && agents.text !== agents.original) {
       const file = 'AGENTS.md';
       const planned = withOriginalEols(agents.raw, unmask(agents.text, layerLines));
-      // The exact bytes about to be written must fit agy's cap with trusted markers, and the file
+      // The exact bytes about to be written must carry trusted markers, and the file
       // must still be the plain file read above. Otherwise nothing is written.
       const refusal = plannedAgentsMdRefusal(planned) ?? (() => {
         try {

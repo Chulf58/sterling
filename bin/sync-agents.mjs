@@ -11921,14 +11921,11 @@ var LAYER_TEMPLATE_REL = "templates/sterling-layer-agents.md";
 var LAYER_END = "<!-- sterling:end generated -->";
 var LAYER_BEGIN = /^<!-- sterling:begin generated(?: \([^()]*\))? -->$/;
 var MARKER_LIKE = /^\s*<!--\s*sterling:(?:begin|end)\b/;
-var AGENTS_MD_AGY_CAP_BYTES = 24e3;
-var AGENTS_MD_MAX_BYTES = AGENTS_MD_AGY_CAP_BYTES - 3e3;
 var normalize5 = (text) => text.replace(/\r\n/g, "\n");
 function decodeExact(buf) {
   const text = buf.toString("utf8");
   return Buffer.from(text, "utf8").equals(buf) ? text : null;
 }
-var bytes = (s) => Buffer.byteLength(s, "utf8");
 var LayerMarkerError = class extends Error {
 };
 function readLayerSection(pluginRoot2) {
@@ -12022,14 +12019,9 @@ function readAgentsMd(projectDir, { readFile = readFileSync12 } = {}) {
   if (text === null) throw new LayerMarkerError("AGENTS.md is not valid UTF-8 text, so rewriting it would change bytes Sterling cannot read; Sterling leaves it alone");
   return { exists: true, path, text };
 }
-function capRefusal(text) {
-  const n = bytes(text);
-  if (n <= AGENTS_MD_AGY_CAP_BYTES) return null;
-  return `AGENTS.md would be ${n.toLocaleString("en-US")} bytes with the Sterling layer, over agy's ${AGENTS_MD_AGY_CAP_BYTES.toLocaleString("en-US")}-byte cap, so nothing was written and no CLAUDE.md or GEMINI.md was removed. Shorten the project's own text in AGENTS.md by at least ${(n - AGENTS_MD_AGY_CAP_BYTES).toLocaleString("en-US")} bytes (move detail into a linked doc), then rerun`;
-}
 var HOSTS = [
   { file: "CLAUDE.md", host: "claude", consequence: "Claude Code ignores AGENTS.md (including the Sterling layer) while a CLAUDE.md exists" },
-  { file: "GEMINI.md", host: "agy", consequence: "agy loads it next to AGENTS.md, so its text is read twice and counts against agy's 24,000-byte limit" }
+  { file: "GEMINI.md", host: "agy", consequence: "agy loads it next to AGENTS.md, so its text is read twice" }
 ];
 var LAYER_LINE = "Sterling layer:";
 var LAYER_WARN = "\u26A0 Sterling layer:";
@@ -12059,9 +12051,7 @@ function syncLayer({ projectDir, pluginRoot: pluginRoot2 }) {
       if (!(err instanceof LayerMarkerError)) throw err;
       refuse(`${err.message}. Nothing was written.`);
     }
-    const why = after === null ? null : capRefusal(after);
-    if (why) refuse(`${why}. Fix it, then rerun /sterling:update.`);
-    else if (after === agents.text) lines.push(`${LAYER_LINE} AGENTS.md up to date`);
+    if (after === agents.text) lines.push(`${LAYER_LINE} AGENTS.md up to date`);
     else if (after !== null) {
       writeFileAtomic(agents.path, after);
       lines.push(`${LAYER_LINE} AGENTS.md regenerated`);

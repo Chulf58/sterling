@@ -24211,8 +24211,6 @@ var LAYER_TEMPLATE_REL = "templates/sterling-layer-agents.md";
 var LAYER_END = "<!-- sterling:end generated -->";
 var LAYER_BEGIN = /^<!-- sterling:begin generated(?: \([^()]*\))? -->$/;
 var MARKER_LIKE = /^\s*<!--\s*sterling:(?:begin|end)\b/;
-var AGENTS_MD_AGY_CAP_BYTES = 24e3;
-var AGENTS_MD_MAX_BYTES = AGENTS_MD_AGY_CAP_BYTES - 3e3;
 var normalize4 = (text2) => text2.replace(/\r\n/g, "\n");
 var LayerMarkerError = class extends Error {
 };

@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync, lstatSync, symlinkSync, existsSync } from 'node:fs';
+import { cpSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync, lstatSync, symlinkSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1473,7 +1473,7 @@ test('stamp-contract: a symlinked AGENTS.md (here pointing at CLAUDE.md) is AGEN
   }
 });
 
-test('stamp-contract --apply-inserts: an insert that would take AGENTS.md (with the layer) past agy\'s 24,000-byte cap is PLANNED_AGENTS_MD_REFUSED — nothing written, exit 2', () => {
+test('stamp-contract --apply-inserts: an insert that takes AGENTS.md past 24,000 bytes is written (no size refusal, no size warning), also with agy set up, exit 0', () => {
   const complete = renderTemplate(AGENTS_TEMPLATE_REL, 'near-cap');
   const section = readLayerSection(root);
   const base = `${dropBlock(complete, INSERT_LEAD)}\n`;
@@ -1485,11 +1485,14 @@ test('stamp-contract --apply-inserts: an insert that would take AGENTS.md (with 
   assert.ok(Buffer.byteLength(planted) <= 24_000, 'fixture: the file fits before the insert');
   const f = layerFixture('near-cap', { agents: planted });
   try {
+    mkdirSync(join(f.dir, '.agents', 'agents', 'conductor'), { recursive: true });
+    writeFileSync(join(f.dir, '.agents', 'agents', 'conductor', 'agent.md'), 'conductor\n');
     const r = runStampContract(f.regDb, ['--apply-inserts']);
-    assert.equal(r.status, 2, `${r.stdout}\n${r.stderr}`);
-    assert.match(r.stdout, /PLANNED_AGENTS_MD_REFUSED/);
-    assert.match(r.stdout, /over agy's 24,000-byte cap/);
-    assert.equal(f.read('AGENTS.md'), planted);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    assert.doesNotMatch(r.stdout + r.stderr, /PLANNED_AGENTS_MD_REFUSED|24,000|agy cuts/);
+    const written = f.read('AGENTS.md');
+    assert.ok(Buffer.byteLength(written) > 24_000, 'the file is now over 24,000 bytes');
+    assert.ok(written.includes(lint), 'the insert was written');
   } finally {
     f.cleanup();
   }
@@ -1677,7 +1680,38 @@ test('stampProjects: stale path and source tree are skips, not_migrated fails, H
 });
 
 // The write and safety refusals are failures of that project, read from the structured actions.
-test('stampProjects: a write refusal (an over-cap plan) is a failure the classifier names; the file is untouched', () => {
+// A planned file whose tracked insertion carries a marker-like line is PLANNED_AGENTS_MD_REFUSED: the
+// real refusal that is left now that size refuses nothing. The scratch root's template puts such a
+// line inside the Domains section that the project is missing.
+test('stampProjects: an insertion carrying an untrusted marker line is PLANNED_AGENTS_MD_REFUSED — nothing written, the insert reported as would_*, classified as a failure', () => {
+  const scratchRoot = mkdtempSync(join(tmpdir(), 'sterling-stamp-root-'));
+  const dir = mkdtempSync(join(tmpdir(), 'sterling-stamp-marker-'));
+  try {
+    cpSync(join(root, 'templates'), join(scratchRoot, 'templates'), { recursive: true });
+    const templatePath = join(scratchRoot, AGENTS_TEMPLATE_REL);
+    const template = readFileSync(templatePath, 'utf8');
+    assert.ok(template.includes('It never removes one.\n'), 'fixture anchor');
+    writeFileSync(templatePath, template.replace('It never removes one.\n', 'It never removes one.\n<!-- sterling:end generated example -->\n'));
+    const agents = readFileSync(templatePath, 'utf8').replace(/\{\{[A-Z_]+\}\}/g, 'x').replace(DOMAINS_SECTION, '');
+    writeFileSync(join(dir, 'AGENTS.md'), agents);
+    const [r] = stampProjects([{ name: 'marker', repo_path: dir }], { repoRoot: scratchRoot, applyInserts: true, warn: () => {} });
+    assert.equal(r.status, 'refused', JSON.stringify(r.actions));
+    assert.equal(readFileSync(join(dir, 'AGENTS.md'), 'utf8'), agents, 'nothing written');
+    const refusal = r.actions.find((a) => a.action === 'PLANNED_AGENTS_MD_REFUSED');
+    assert.ok(refusal, JSON.stringify(r.actions));
+    assert.match(refusal.detail, /names a sterling marker/);
+    assert.ok(r.actions.some((a) => a.action === 'would_insert_section'), 'the unwritten insert is reported as would_*');
+    assert.equal(r.actions.some((a) => a.action === 'section_inserted'), false, 'and not as section_inserted');
+    const failures = stampResultFailures(r);
+    assert.equal(failures.length, 1, JSON.stringify(r.actions));
+    assert.match(failures[0], /^PLANNED_AGENTS_MD_REFUSED AGENTS\.md \(write\) — /);
+  } finally {
+    rmSync(scratchRoot, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('stampProjects: a plan that takes AGENTS.md past 24,000 bytes is written, not refused', () => {
   const f = sectionFixture('api-cap', (agents) => {
     const base = agents.replace(DOMAINS_SECTION, '');
     return `${base}\n<!-- ${'x'.repeat(24_000 - Buffer.byteLength(base) - 20)} -->\n`;
@@ -1686,12 +1720,10 @@ test('stampProjects: a write refusal (an over-cap plan) is a failure the classif
     const before = f.read();
     assert.ok(Buffer.byteLength(before.agents) <= 24_000, 'fixture: the file fits before the insert');
     const [r] = stampProjects([{ name: 'api-cap', repo_path: f.dir }], { repoRoot: root, applyInserts: true });
-    assert.equal(r.status, 'refused');
-    assert.deepEqual(f.read(), before, 'nothing written');
-    const failures = stampResultFailures(r);
-    assert.equal(failures.length, 1, JSON.stringify(r.actions));
-    assert.match(failures[0], /^PLANNED_AGENTS_MD_REFUSED AGENTS\.md \(write\) — .*24,000-byte cap/);
-    assert.ok(r.actions.some((a) => a.action === 'would_insert_section'), 'the unwritten insert is reported as would_*');
+    assert.equal(r.status, 'stamped', JSON.stringify(r.actions));
+    assert.deepEqual(stampResultFailures(r), []);
+    assert.ok(r.actions.some((a) => a.action === 'section_inserted'), 'the insert was written');
+    assert.ok(Buffer.byteLength(f.read().agents) > 24_000, 'the file is now over 24,000 bytes');
   } finally {
     f.cleanup();
   }

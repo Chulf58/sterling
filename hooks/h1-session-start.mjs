@@ -16772,8 +16772,6 @@ function looksLikeSterlingSourceTree(dir) {
 
 // scripts/lib/sterling-layer.mjs
 var CLAUDE_BLOCK_REL = "templates/claude-session-block.md";
-var AGENTS_MD_AGY_CAP_BYTES = 24e3;
-var AGENTS_MD_MAX_BYTES = AGENTS_MD_AGY_CAP_BYTES - 3e3;
 var normalize = (text) => text.replace(/\r\n/g, "\n");
 function readClaudeSessionBlock(pluginRoot3) {
   return normalize(readFileSync13(join22(pluginRoot3, CLAUDE_BLOCK_REL), "utf8")).trimEnd();

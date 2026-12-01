@@ -34,7 +34,7 @@ import { ensureUpdateLauncher, UPDATE_LAUNCHER_NAME } from './update-launcher.mj
 import { ensureConsumerCheckLauncher, CONSUMER_CHECK_LAUNCHER_NAME } from './consumer-checks.mjs';
 import { readHandoffSetting, handoffUnmaintainedNotice, HandoffSettingError, HANDOFF_OFF_DETAIL, isSterlingClone } from './handoff-projection.mjs';
 import { refreshAgentsMdKnowledge } from './agents-md-facts.mjs';
-import { LayerMarkerError, readAgentsMd, writeAgentsMdChecked } from './sterling-layer.mjs';
+import { LayerMarkerError, agyCapWarning, readAgentsMd, writeAgentsMdChecked } from './sterling-layer.mjs';
 import { stampResultFailures } from './stamp-outcome.mjs';
 import { stampProjects, stampRefusalCount, stampResultLines, stampSummaryLine } from './stamp-projects.mjs';
 import { looksLikeSterlingSourceTree } from './sterling-source-tree.mjs';
@@ -933,7 +933,7 @@ export async function runUpdate({ cwd, exec = defaultExec, stamp = stampProjects
       // (GitHub #218); a shipped-wording section is flipped to match, a hand-edited one is left
       // and named. A Sterling clone has its own projections and keeps the projection wording.
       // After a layer refusal nothing else writes AGENTS.md; otherwise the rewrite goes through the
-      // same checks as the layer (a plain file, and the whole planned file under agy's cap).
+      // same checks as the layer (a plain file, and trusted markers on the whole planned file).
       // A sync-agents run that did not succeed (an I/O error writing the layer exits 1 with no
       // refusal line) also leaves the layer unconfirmed: the contract step only checks this row.
       // The Knowledge pass skips its write on the same guard; the project is already failed above.
@@ -1062,15 +1062,31 @@ export async function runUpdate({ cwd, exec = defaultExec, stamp = stampProjects
   // unlink failed is still named.
   const retireAfterWriters = () => {
     for (const p of retireQueue.splice(0)) {
-      if (isSourceTree(p)) continue;
-      const r = exec(nodeBin, [join(cwd, 'scripts', 'retire-host-files.mjs'), '--target', p.repo_path], { cwd });
-      const lines = `${r.stdout ?? ''}`.split('\n').map((l) => l.trim()).filter((l) => /^(⚠ Sterling layer:|Sterling layer: \S+ removed\b)/.test(l));
-      if (lines.length) log(`  • ${p.name}:\n${lines.map((l) => `      ${l}`).join('\n')}`);
-      if (r.status !== 0) {
-        log(`  ✗ ${p.name}: retire-host-files failed (exit ${r.status}): ${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-3).join(' | ')}`);
-        fail(r.status === 2 ? 2 : 1);
+      if (!isSourceTree(p)) {
+        const r = exec(nodeBin, [join(cwd, 'scripts', 'retire-host-files.mjs'), '--target', p.repo_path], { cwd });
+        const lines = `${r.stdout ?? ''}`.split('\n').map((l) => l.trim()).filter((l) => /^(⚠ Sterling layer:|Sterling layer: \S+ removed\b)/.test(l));
+        if (lines.length) log(`  • ${p.name}:\n${lines.map((l) => `      ${l}`).join('\n')}`);
+        if (r.status !== 0) {
+          log(`  ✗ ${p.name}: retire-host-files failed (exit ${r.status}): ${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-3).join(' | ')}`);
+          fail(r.status === 2 ? 2 : 1);
+        }
       }
+      // The one size message (decision ef883e31): a warning for a project with agy set up, a Sterling
+      // source tree included (its exemption is from writes and retirement, not from this line). The
+      // running clone is left to warnCloneSize, so it is never warned twice. Accepted residual: the
+      // match is lexical, so a clone passed as --target through a symlink alias is warned twice
+      // (a hand-built path alias; the cost is one duplicate warning line).
+      if (normPath(p.repo_path) === normPath(cwd)) continue;
+      const sizeWarning = agyCapWarning(p.repo_path);
+      if (sizeWarning) log(`  ⚠ ${p.name}: ${sizeWarning}`);
     }
+  };
+  // The running clone's size check, once per run and outside the sibling fan-out: the CLI's project
+  // list leaves the clone out (scripts/update.mjs loadProjects) and init --update-ensure prints no
+  // size warning, so without this the clone is never warned on update (decision ef883e31).
+  const warnCloneSize = () => {
+    const sizeWarning = agyCapWarning(cwd);
+    if (sizeWarning) log(`\n⚠ Sterling clone: ${sizeWarning}`);
   };
   // THE CONTRACT STEP (decision 329-rebuild-how-sterling-update-stamps-sibling-projects-as-o): one
   // in-process call to the stamper with `rows`, the registry rows this refresh checked minus the
@@ -1229,6 +1245,7 @@ export async function runUpdate({ cwd, exec = defaultExec, stamp = stampProjects
       if (report.contract_drift) log('CONTRACT DRIFT in the invoking project — see the stamp-contract block above. Tolerated; resolve the hand-tuned text, then `node scripts/stamp-contract.mjs --apply --project <path>`.');
     }
     retireAfterWriters();
+    if (normPath(project.repo_path) === normPath(cwd)) warnCloneSize();
     log('RESTART THE SESSION if agents changed — subagents load at CLI start.');
     return report;
   }
@@ -1428,6 +1445,7 @@ export async function runUpdate({ cwd, exec = defaultExec, stamp = stampProjects
         retireAfterWriters();
         if (report.contract_drift) log('CONTRACT DRIFT in a sibling project — see the stamp-contract block above. Tolerated; resolve the hand-tuned text, then `node scripts/stamp-contract.mjs --apply`.');
       }
+      warnCloneSize();
       if (report.exit === 0) {
         log(`\nAlready current — nothing to do for the core update at ${before.head_short}${list.length ? `; ${list.length} registered project(s) refreshed` : ''}. (Rerun with --force to rebuild and re-sync anyway.)`);
       } else if (registryOk) {
@@ -1691,6 +1709,7 @@ export async function runUpdate({ cwd, exec = defaultExec, stamp = stampProjects
   // The contract step (stampSiblings above), then host-file retirement after every writer.
   refreshFailures += stampSiblings();
   retireAfterWriters();
+  warnCloneSize();
 
   log(
     `\n${'─'.repeat(60)}\n` +

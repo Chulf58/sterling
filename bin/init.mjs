@@ -20483,15 +20483,14 @@ var HOST_FILE_HISTORY_REL = "bin/host-file-history.json";
 var LAYER_END = "<!-- sterling:end generated -->";
 var LAYER_BEGIN = /^<!-- sterling:begin generated(?: \([^()]*\))? -->$/;
 var MARKER_LIKE = /^\s*<!--\s*sterling:(?:begin|end)\b/;
-var AGENTS_MD_AGY_CAP_BYTES = 24e3;
-var AGENTS_MD_MAX_BYTES = AGENTS_MD_AGY_CAP_BYTES - 3e3;
+var AGY_RULE_FILE_BYTES = 24e3;
+var AGY_CONDUCTOR_REL = ".agents/agents/conductor/agent.md";
 var normalize7 = (text) => text.replace(/\r\n/g, "\n");
 function decodeExact(buf) {
   const text = buf.toString("utf8");
   return Buffer.from(text, "utf8").equals(buf) ? text : null;
 }
 var fwd9 = (p) => String(p).replace(/\\/g, "/");
-var bytes = (s2) => Buffer.byteLength(s2, "utf8");
 var LayerMarkerError = class extends Error {
 };
 function readLayerSection(pluginRoot2) {
@@ -20586,9 +20585,31 @@ function readAgentsMd(projectDir, { readFile = readFileSync24 } = {}) {
   return { exists: true, path, text };
 }
 function plannedAgentsMdRefusal(text) {
-  const found = findMarkers(scanLines(text));
-  if (found.error) return found.error;
-  return capRefusal(text);
+  return findMarkers(scanLines(text)).error ?? null;
+}
+function agyCapWarning(projectRoot, bytes) {
+  try {
+    regularFileStat(join32(projectRoot, AGY_CONDUCTOR_REL));
+    const n = bytes ?? regularFileStat(join32(projectRoot, "AGENTS.md")).size;
+    if (n <= AGY_RULE_FILE_BYTES) return null;
+    return `agy cuts each rule file at ${AGY_RULE_FILE_BYTES.toLocaleString("en-US")} bytes; AGENTS.md is ${n.toLocaleString("en-US")} bytes, so agy will not see the end of it.`;
+  } catch (err) {
+    if (err instanceof NotApplicable) return null;
+    return `could not check AGENTS.md against agy's limit (${err?.code ?? err?.message ?? err})`;
+  }
+}
+var NotApplicable = class extends Error {
+};
+function regularFileStat(path) {
+  let st;
+  try {
+    st = lstatSync7(path);
+  } catch (err) {
+    if (err?.code === "ENOENT" || err?.code === "ENOTDIR") throw new NotApplicable();
+    throw err;
+  }
+  if (!st.isFile()) throw new NotApplicable();
+  return st;
 }
 function verifyLayerOnDisk(projectDir, section) {
   let agents;
@@ -20605,13 +20626,7 @@ function verifyLayerOnDisk(projectDir, section) {
   if (found.begin === null) return { ok: false, reason: "AGENTS.md has no Sterling layer section" };
   const onDisk = lines.slice(found.begin, found.end + 1).map((l) => l.content).join("\n");
   if (onDisk !== section) return { ok: false, reason: "the Sterling layer section in AGENTS.md differs from the shipped one" };
-  const overCap = capRefusal(agents.text);
-  return overCap ? { ok: false, reason: overCap } : { ok: true };
-}
-function capRefusal(text) {
-  const n = bytes(text);
-  if (n <= AGENTS_MD_AGY_CAP_BYTES) return null;
-  return `AGENTS.md would be ${n.toLocaleString("en-US")} bytes with the Sterling layer, over agy's ${AGENTS_MD_AGY_CAP_BYTES.toLocaleString("en-US")}-byte cap, so nothing was written and no CLAUDE.md or GEMINI.md was removed. Shorten the project's own text in AGENTS.md by at least ${(n - AGENTS_MD_AGY_CAP_BYTES).toLocaleString("en-US")} bytes (move detail into a linked doc), then rerun`;
+  return { ok: true };
 }
 var RENDERERS = { claude: renderClaudeText, agy: renderAgyText };
 var TOKEN = /\{\{([A-Z_]+)\}\}/g;
@@ -20665,7 +20680,7 @@ function classifyHostFile(fileText, host, { pluginRoot: pluginRoot2, known }) {
 var authorizedEols = (lf3) => [lf3, lf3.replace(/\n/g, "\r\n")];
 var HOSTS = [
   { file: "CLAUDE.md", host: "claude", consequence: "Claude Code ignores AGENTS.md (including the Sterling layer) while a CLAUDE.md exists" },
-  { file: "GEMINI.md", host: "agy", consequence: "agy loads it next to AGENTS.md, so its text is read twice and counts against agy's 24,000-byte limit" }
+  { file: "GEMINI.md", host: "agy", consequence: "agy loads it next to AGENTS.md, so its text is read twice" }
 ];
 function retireHostFiles({ projectDir, pluginRoot: pluginRoot2, known, layer, readFile = readFileSync24, unlink = unlinkSync8 }) {
   const rows = [];
@@ -21518,15 +21533,6 @@ if (claudeMdRaw !== null) {
 }
 var migration = legacyClaude ? computeMigration(claudeMdRaw) : null;
 var layerState = { ok: false, reason: "AGENTS.md was not written" };
-var refuseOverCap = (text) => {
-  const overCap = capRefusal(text);
-  if (!overCap) return false;
-  items.push({ item: "AGENTS.md", status: "manual", detail: overCap });
-  warns.push(`
-\u26A0 ${overCap} /sterling:init.`);
-  layerState = { ok: false, reason: "it would be over agy's cap" };
-  return true;
-};
 if (instructionFilesHandMaintained) {
   items.push({ item: "AGENTS.md", status: "skipped", detail: "a Sterling source tree: its instruction files are hand-maintained, so AGENTS.md is not written and no CLAUDE.md or GEMINI.md is removed" });
 } else if (agentsMdRefusal) {
@@ -21535,19 +21541,15 @@ if (instructionFilesHandMaintained) {
 \u26A0 ${agentsMdRefusal}; no CLAUDE.md or GEMINI.md was removed.`);
   layerState = { ok: false, reason: "AGENTS.md was refused" };
 } else if (migration?.matched) {
-  if (!refuseOverCap(migration.agentsMd)) {
-    writeAtomic(agentsMdPath, migration.agentsMd);
-    items.push({ item: "AGENTS.md", status: migration.flagged.length ? `migrated (${migration.flagged.length} flagged)` : "migrated", detail: migration.flagged.length ? migration.flagged.join("; ") : "legacy CLAUDE.md tail carried below the historical boundary, original line endings preserved" });
-    layerState = verifyLayerOnDisk(target, layerSection);
-  }
+  writeAtomic(agentsMdPath, migration.agentsMd);
+  items.push({ item: "AGENTS.md", status: migration.flagged.length ? `migrated (${migration.flagged.length} flagged)` : "migrated", detail: migration.flagged.length ? migration.flagged.join("; ") : "legacy CLAUDE.md tail carried below the historical boundary, original line endings preserved" });
+  layerState = verifyLayerOnDisk(target, layerSection);
 } else if (!agentsMdExists) {
-  if (!refuseOverCap(expectedAgentsMd)) {
-    writeAtomic(agentsMdPath, expectedAgentsMd);
-    items.push({ item: "AGENTS.md", status: "created", detail: "from templates/target-agents-md.md and templates/sterling-layer-agents.md" });
-    if (migration) warns.push(`
+  writeAtomic(agentsMdPath, expectedAgentsMd);
+  items.push({ item: "AGENTS.md", status: "created", detail: "from templates/target-agents-md.md and templates/sterling-layer-agents.md" });
+  if (migration) warns.push(`
 \u26A0 CLAUDE.md was not recognized as an older Sterling render (${migration.reason}), so AGENTS.md was created fresh and CLAUDE.md was left alone.`);
-    layerState = verifyLayerOnDisk(target, layerSection);
-  }
+  layerState = verifyLayerOnDisk(target, layerSection);
 } else {
   const agentsMdRaw = agentsFile.text;
   const facts = { stackTags: eff.stackTags, domainPaths: eff.domainPaths };
@@ -21705,6 +21707,9 @@ for (const r of agySetup.rows ?? []) {
   items.push({ item: `agy ${r.item}`, status: r.status, detail: r.detail ?? "" });
   if (r.instruction) agentInstructions.push(r.instruction);
 }
+var agyWarning = hasFlag("--update-ensure") ? null : agyCapWarning(target);
+if (agyWarning) warns.push(`
+\u26A0 ${agyWarning}`);
 var handoffCloneTarget;
 try {
   handoffCloneTarget = isSterlingClone(target, pluginRoot);

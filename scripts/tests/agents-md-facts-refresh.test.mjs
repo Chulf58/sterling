@@ -4,7 +4,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -184,21 +184,24 @@ test('domains.mjs --apply refreshes the AGENTS.md lines for the added tag', () =
 });
 
 // #329 fix round, finding 10: domains.mjs writes AGENTS.md through the same checks as every other
-// writer, so a refresh that would take the file past agy's 24,000-byte cap writes nothing and the
-// run fails loudly, naming what it already applied.
-test("domains.mjs --apply refuses (exit 2) an AGENTS.md refresh that would pass agy's 24,000-byte cap, and AGENTS.md is byte-identical", () => {
+// writer, but never over size (GitHub #342, decision ef883e31): a refresh that takes the file
+// past 24,000 bytes is written, with no size message, with or without agy set up.
+test('domains.mjs --apply writes an AGENTS.md refresh that takes the file past 24,000 bytes, and prints no size message', () => {
   const { dir, home } = initedProject();
+  mkdirSync(join(dir, '.agents', 'agents', 'conductor'), { recursive: true });
+  writeFileSync(join(dir, '.agents', 'agents', 'conductor', 'agent.md'), 'conductor\n');
   const agentsPath = join(dir, 'AGENTS.md');
   const base = readFileSync(agentsPath, 'utf8');
   const pad = `<!-- ${'x'.repeat(24_000 - Buffer.byteLength(base) - 10)} -->\n`;
   const padded = base.replace('\n', `\n${pad}`);
-  assert.ok(Buffer.byteLength(padded) <= 24_000 && Buffer.byteLength(padded) > 23_990, 'fixture: the file sits just under the cap');
+  assert.ok(Buffer.byteLength(padded) <= 24_000 && Buffer.byteLength(padded) > 23_990, 'fixture: the file sits just under 24,000 bytes');
   writeFileSync(agentsPath, padded);
   const r = run('domains.mjs', dir, home, ['--apply', '--add', 'python']);
-  assert.equal(r.code, 2, r.out);
-  assert.match(r.out, /domains REFUSED: AGENTS\.md was not updated \(AGENTS\.md would be [\d,]+ bytes .*over agy's 24,000-byte cap/);
-  assert.match(r.out, /Already applied in this run: .*stack_tags in \.sterling\/config\.json/);
-  assert.equal(readFileSync(agentsPath, 'utf8'), padded, 'nothing written');
+  assert.equal(r.code, 0, r.out);
+  assert.doesNotMatch(r.out, /REFUSED|agy cuts|24,000/);
+  const after = readFileSync(agentsPath, 'utf8');
+  assert.ok(Buffer.byteLength(after) > 24_000, 'the file is now over 24,000 bytes');
+  assert.match(after, /python/);
 });
 
 // #329 re-check, gap 2: a file system error writing AGENTS.md (here the project directory cannot

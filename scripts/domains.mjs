@@ -444,8 +444,8 @@ if (toAdd.length) {
   } else done.push('this project has no registry row, so the registry was not changed (run /sterling:init to register it)');
 
   // The two AGENTS.md lines that name the tags follow them, unless edited by hand (GitHub #158).
-  // Read and written with the same checks as every AGENTS.md writer (a plain file, trusted markers,
-  // the whole planned file within agy's 24,000-byte cap). A refusal, or a file system error reading
+  // Read and written with the same checks as every AGENTS.md writer (a plain file, trusted markers
+  // on the whole planned file). A refusal, or a file system error reading
   // or writing it, writes nothing more and fails the run loudly, naming what was already applied.
   const agentsMdNotUpdated = (why, lines = 'Stack tags and Domain stores lines') =>
     refuse(`AGENTS.md was not updated (${why}). Already applied in this run: ${done.join('; ')}. Fix AGENTS.md, then update its ${lines} by hand.`);

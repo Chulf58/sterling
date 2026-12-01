@@ -10,8 +10,8 @@
 //   fenced code block, and no other line in the file names `sterling:begin` or `sterling:end`.
 //   Anything else refuses the file. The splice keeps every byte outside the block.
 // - AGENTS.md is read and written only as a regular, singly linked file inside the project whose
-//   bytes decode as UTF-8 without loss, and every writer checks the exact bytes it writes against
-//   agy's 24,000-byte cap.
+//   bytes decode as UTF-8 without loss. No writer refuses for size: agyCapWarning is the only
+//   size message (decision ef883e31).
 // - A host file is deleted only when it is a regular file whose whole text, with all-LF or
 //   all-CRLF line endings, equals the CURRENT template's render for its host filled with the project's own values, or the
 //   one-line `@AGENTS.md` stub; and only by retireAfterWriters, which callers run after every
@@ -37,10 +37,9 @@ export const LAYER_END = '<!-- sterling:end generated -->';
 const LAYER_BEGIN = /^<!-- sterling:begin generated(?: \([^()]*\))? -->$/;
 const MARKER_LIKE = /^\s*<!--\s*sterling:(?:begin|end)\b/;
 
-/** agy cuts AGENTS.md past this many bytes: the hard limit every planned write is checked against. */
-export const AGENTS_MD_AGY_CAP_BYTES = 24_000;
-/** The stock render's budget with a typical project name, leaving about 3,000 bytes for project rules. Approximate: long names and stack tags use part of that room; only the 24,000 cap is enforced. */
-export const AGENTS_MD_MAX_BYTES = AGENTS_MD_AGY_CAP_BYTES - 3_000;
+/** agy reads each rule file only up to this many bytes. Only a warning at init and update names it; no write is ever refused for size (decision ef883e31, GitHub #342). */
+const AGY_RULE_FILE_BYTES = 24_000;
+const AGY_CONDUCTOR_REL = '.agents/agents/conductor/agent.md';
 export const CLAUDE_BLOCK_MAX_BYTES = 2_000;
 
 const normalize = (text) => text.replace(/\r\n/g, '\n');
@@ -50,7 +49,6 @@ export function decodeExact(buf) {
   return Buffer.from(text, 'utf8').equals(buf) ? text : null;
 }
 const fwd = (p) => String(p).replace(/\\/g, '/');
-const bytes = (s) => Buffer.byteLength(s, 'utf8');
 
 export class LayerMarkerError extends Error {}
 
@@ -181,11 +179,43 @@ export function readAgentsMd(projectDir, { readFile = readFileSync } = {}) {
   return { exists: true, path, text };
 }
 
-/** Why exactly `text` may not be written as AGENTS.md (untrusted markers, or over agy's cap as written), else null. */
+/** Why exactly `text` may not be written as AGENTS.md (untrusted markers), else null. The size never refuses a write. */
 export function plannedAgentsMdRefusal(text) {
-  const found = findMarkers(scanLines(text));
-  if (found.error) return found.error;
-  return capRefusal(text);
+  return findMarkers(scanLines(text)).error ?? null;
+}
+
+/**
+ * One line for init and update about agy's size limit, else null. A warning when the project has
+ * agy set up (its conductor agent file is a regular file) and AGENTS.md (a regular file, never a
+ * symlink) is over what agy reads; a short note when the probe itself fails, so a caller never has
+ * to guard it and a failing project neither changes its own outcome nor stops later ones.
+ * `bytes` overrides the size of AGENTS.md on disk. It never blocks a write.
+ */
+export function agyCapWarning(projectRoot, bytes) {
+  try {
+    regularFileStat(join(projectRoot, AGY_CONDUCTOR_REL));
+    const n = bytes ?? regularFileStat(join(projectRoot, 'AGENTS.md')).size;
+    if (n <= AGY_RULE_FILE_BYTES) return null;
+    return `agy cuts each rule file at ${AGY_RULE_FILE_BYTES.toLocaleString('en-US')} bytes; AGENTS.md is ${n.toLocaleString('en-US')} bytes, so agy will not see the end of it.`;
+  } catch (err) {
+    if (err instanceof NotApplicable) return null;
+    return `could not check AGENTS.md against agy's limit (${err?.code ?? err?.message ?? err})`;
+  }
+}
+
+class NotApplicable extends Error {}
+
+// lstat of a regular file, else NotApplicable (missing path, a non-directory component, a symlink, a directory); other errors propagate.
+function regularFileStat(path) {
+  let st;
+  try {
+    st = lstatSync(path);
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') throw new NotApplicable();
+    throw err;
+  }
+  if (!st.isFile()) throw new NotApplicable();
+  return st;
 }
 
 /** { ok: true } when AGENTS.md on disk holds exactly `section` between trusted markers, else { ok: false, reason }. */
@@ -204,15 +234,7 @@ export function verifyLayerOnDisk(projectDir, section) {
   if (found.begin === null) return { ok: false, reason: 'AGENTS.md has no Sterling layer section' };
   const onDisk = lines.slice(found.begin, found.end + 1).map((l) => l.content).join('\n');
   if (onDisk !== section) return { ok: false, reason: 'the Sterling layer section in AGENTS.md differs from the shipped one' };
-  const overCap = capRefusal(agents.text);
-  return overCap ? { ok: false, reason: overCap } : { ok: true };
-}
-
-/** Refusal text when `text` is over agy's cap, else null. */
-export function capRefusal(text) {
-  const n = bytes(text);
-  if (n <= AGENTS_MD_AGY_CAP_BYTES) return null;
-  return `AGENTS.md would be ${n.toLocaleString('en-US')} bytes with the Sterling layer, over agy's ${AGENTS_MD_AGY_CAP_BYTES.toLocaleString('en-US')}-byte cap, so nothing was written and no CLAUDE.md or GEMINI.md was removed. Shorten the project's own text in AGENTS.md by at least ${(n - AGENTS_MD_AGY_CAP_BYTES).toLocaleString('en-US')} bytes (move detail into a linked doc), then rerun`;
+  return { ok: true };
 }
 
 // ---- CLAUDE.md / GEMINI.md written by earlier versions ----
@@ -334,7 +356,7 @@ const authorizedEols = (lf) => [lf, lf.replace(/\n/g, '\r\n')];
 
 const HOSTS = [
   { file: 'CLAUDE.md', host: 'claude', consequence: 'Claude Code ignores AGENTS.md (including the Sterling layer) while a CLAUDE.md exists' },
-  { file: 'GEMINI.md', host: 'agy', consequence: 'agy loads it next to AGENTS.md, so its text is read twice and counts against agy\'s 24,000-byte limit' },
+  { file: 'GEMINI.md', host: 'agy', consequence: 'agy loads it next to AGENTS.md, so its text is read twice' },
 ];
 
 /**
@@ -432,8 +454,8 @@ export const LAYER_REFUSED = '✗ Sterling layer REFUSED:';
 
 /**
  * The update-time layer pass for one project: regenerate the layer section in its AGENTS.md and
- * write it, or refuse (write nothing) on an unsafe AGENTS.md, untrusted markers or a result over
- * agy's cap. It removes no host file: callers run retireAfterWriters once every AGENTS.md writer of
+ * write it, or refuse (write nothing) on an unsafe AGENTS.md or untrusted markers; size never
+ * refuses. It removes no host file: callers run retireAfterWriters once every AGENTS.md writer of
  * their sequence is done. Returns { lines, refused }; a project without AGENTS.md is left to init.
  */
 export function syncLayer({ projectDir, pluginRoot }) {
@@ -461,9 +483,7 @@ export function syncLayer({ projectDir, pluginRoot }) {
       if (!(err instanceof LayerMarkerError)) throw err;
       refuse(`${err.message}. Nothing was written.`);
     }
-    const why = after === null ? null : capRefusal(after);
-    if (why) refuse(`${why}. Fix it, then rerun /sterling:update.`);
-    else if (after === agents.text) lines.push(`${LAYER_LINE} AGENTS.md up to date`);
+    if (after === agents.text) lines.push(`${LAYER_LINE} AGENTS.md up to date`);
     else if (after !== null) {
       writeFileAtomic(agents.path, after);
       lines.push(`${LAYER_LINE} AGENTS.md regenerated`);
@@ -475,8 +495,7 @@ export function syncLayer({ projectDir, pluginRoot }) {
 /**
  * The last step of an update for one project, run only after every AGENTS.md writer of the
  * caller's sequence (layer, Knowledge section, contract inserts) has finished without a refusal:
- * verify the layer in AGENTS.md as it now is on disk (exact section, trusted markers, within agy's
- * cap) and only then retire CLAUDE.md / GEMINI.md that hold Sterling's current render.
+ * verify the layer in AGENTS.md as it now is on disk (exact section, trusted markers) and only then retire CLAUDE.md / GEMINI.md that hold Sterling's current render.
  * Returns printable lines with the LAYER_* prefixes.
  */
 export function retireAfterWriters({ projectDir, pluginRoot, roots = [], unlink }) {
@@ -504,7 +523,7 @@ export function retainedHostFiles(projectDir) {
 /**
  * Replace AGENTS.md of `projectDir` with `text` only when it is still safe to (readAgentsMd's
  * checks) and the planned text passes plannedAgentsMdRefusal. Returns null when written, else the
- * refusal reason; nothing is written on a refusal. The exact bytes written are checked. For writers
+ * refusal reason; nothing is written on a refusal. For writers
  * other than the layer pass (the Knowledge refresh).
  */
 export function writeAgentsMdChecked(projectDir, text) {
