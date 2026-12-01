@@ -1106,7 +1106,9 @@ for (const r of agySetup.rows ?? []) {
   if (r.instruction) agentInstructions.push(r.instruction);
 }
 // The one size message (decision ef883e31): a warning, only once agy is set up, never a refusal.
-const agyWarning = instructionFilesHandMaintained ? null : agyCapWarning(target);
+// A Sterling source tree gets it too (its exemption is from writes). Under --update-ensure the
+// update run prints it for every project, this one included, so init stays quiet there.
+const agyWarning = hasFlag('--update-ensure') ? null : agyCapWarning(target);
 if (agyWarning) warns.push(`\n⚠ ${agyWarning}`);
 
 // OpenCode handoff (decision

@@ -8,7 +8,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -176,6 +176,36 @@ test('agyCapWarning is one line only when agy is set up and AGENTS.md is over 24
   const warning = agyCapWarning(agy, 30_000);
   assert.equal(warning, 'agy cuts each rule file at 24,000 bytes; AGENTS.md is 30,000 bytes, so agy will not see the end of it.');
   assert.equal(warning.includes('\n'), false);
+});
+
+test('agyCapWarning needs the conductor path to be a regular file and measures only a regular AGENTS.md', () => {
+  const big = 'x'.repeat(30_000);
+  const dirAtPath = project({ agents: big });
+  mkdirSync(join(dirAtPath, '.agents', 'agents', 'conductor', 'agent.md'), { recursive: true });
+  assert.equal(agyCapWarning(dirAtPath), null, 'a directory at the conductor path is not agy being set up');
+  const linkedAgents = withAgy(project());
+  const elsewhere = join(tmp(), 'big.md');
+  writeFileSync(elsewhere, big);
+  symlinkSync(elsewhere, join(linkedAgents, 'AGENTS.md'));
+  assert.equal(agyCapWarning(linkedAgents), null, 'a symlinked AGENTS.md is never measured');
+  assert.equal(agyCapWarning(withAgy(project({ agents: big }))).includes('30,000 bytes'), true, 'control: a regular file is measured from disk');
+});
+
+test('agyCapWarning: a path that is a file or has a file in the way is not applicable, a probe error is a short note, never a throw', (t) => {
+  const asFile = join(tmp(), 'registered-as-file');
+  writeFileSync(asFile, 'x');
+  assert.equal(agyCapWarning(asFile), null, 'ENOTDIR');
+  assert.equal(agyCapWarning(join(tmp(), 'no-such-project')), null, 'ENOENT');
+  if (process.getuid?.() === 0) return t.skip('root reads through a mode-000 directory');
+  const dir = withAgy(project({ agents: 'x'.repeat(30_000) }));
+  chmodSync(join(dir, '.agents'), 0o000);
+  try {
+    const note = agyCapWarning(dir);
+    assert.match(note, /^could not check AGENTS\.md against agy's limit \(EACCES\)$/);
+    assert.doesNotMatch(note, /agy cuts/);
+  } finally {
+    chmodSync(join(dir, '.agents'), 0o755);
+  }
 });
 
 test('the Claude Code session block is at most 2,000 bytes', () => {
@@ -386,9 +416,12 @@ test('syncLayer on broken markers leaves AGENTS.md untouched and keeps a pure CL
   const broken = `# P\n\n${readLayerSection(repo).split('\n')[0]}\n\nno end\n`;
   const dir = project({ agents: broken });
   writeFileSync(join(dir, 'CLAUDE.md'), claudeRender());
-  syncThenRetire(dir);
+  const { lines, refused } = syncThenRetire(dir);
   assert.equal(read(dir, 'AGENTS.md'), broken);
   assert.equal(read(dir, 'CLAUDE.md'), claudeRender());
+  assert.equal(refused, 1, lines.join('\n'));
+  assert.ok(lines.some((l) => l.startsWith('✗ Sterling layer REFUSED: ')), `the prefix /sterling:update and the post-update sync relay:\n${lines.join('\n')}`);
+  assert.ok(lines.some((l) => /^⚠ Sterling layer: CLAUDE\.md was not checked for removal/.test(l)), lines.join('\n'));
 });
 
 test('syncLayer writes the layer into an AGENTS.md that ends up over 24,000 bytes, with or without agy, and prints no size line', () => {

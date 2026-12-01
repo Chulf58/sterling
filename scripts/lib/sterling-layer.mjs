@@ -185,22 +185,37 @@ export function plannedAgentsMdRefusal(text) {
 }
 
 /**
- * One warning line when the project has agy set up (its conductor agent file exists) and AGENTS.md
- * is over what agy reads, else null. `bytes` defaults to the size of AGENTS.md on disk. Printed by
- * init and update only; it never blocks a write.
+ * One line for init and update about agy's size limit, else null. A warning when the project has
+ * agy set up (its conductor agent file is a regular file) and AGENTS.md (a regular file, never a
+ * symlink) is over what agy reads; a short note when the probe itself fails, so a caller never has
+ * to guard it and a failing project neither changes its own outcome nor stops later ones.
+ * `bytes` overrides the size of AGENTS.md on disk. It never blocks a write.
  */
-export function agyCapWarning(projectRoot, bytes = agentsMdBytes(projectRoot)) {
-  if (bytes === null || bytes <= AGY_RULE_FILE_BYTES || !existsSync(join(projectRoot, AGY_CONDUCTOR_REL))) return null;
-  return `agy cuts each rule file at ${AGY_RULE_FILE_BYTES.toLocaleString('en-US')} bytes; AGENTS.md is ${bytes.toLocaleString('en-US')} bytes, so agy will not see the end of it.`;
+export function agyCapWarning(projectRoot, bytes) {
+  try {
+    regularFileStat(join(projectRoot, AGY_CONDUCTOR_REL));
+    const n = bytes ?? regularFileStat(join(projectRoot, 'AGENTS.md')).size;
+    if (n <= AGY_RULE_FILE_BYTES) return null;
+    return `agy cuts each rule file at ${AGY_RULE_FILE_BYTES.toLocaleString('en-US')} bytes; AGENTS.md is ${n.toLocaleString('en-US')} bytes, so agy will not see the end of it.`;
+  } catch (err) {
+    if (err instanceof NotApplicable) return null;
+    return `could not check AGENTS.md against agy's limit (${err?.code ?? err?.message ?? err})`;
+  }
 }
 
-function agentsMdBytes(projectRoot) {
+class NotApplicable extends Error {}
+
+// lstat of a regular file, else NotApplicable (missing path, a non-directory component, a symlink, a directory); other errors propagate.
+function regularFileStat(path) {
+  let st;
   try {
-    return lstatSync(join(projectRoot, 'AGENTS.md')).size;
+    st = lstatSync(path);
   } catch (err) {
-    if (err?.code === 'ENOENT') return null;
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') throw new NotApplicable();
     throw err;
   }
+  if (!st.isFile()) throw new NotApplicable();
+  return st;
 }
 
 /** { ok: true } when AGENTS.md on disk holds exactly `section` between trusted markers, else { ok: false, reason }. */
@@ -341,7 +356,7 @@ const authorizedEols = (lf) => [lf, lf.replace(/\n/g, '\r\n')];
 
 const HOSTS = [
   { file: 'CLAUDE.md', host: 'claude', consequence: 'Claude Code ignores AGENTS.md (including the Sterling layer) while a CLAUDE.md exists' },
-  { file: 'GEMINI.md', host: 'agy', consequence: 'agy loads it next to AGENTS.md, so its text is read twice and counts against agy\'s 24,000-byte limit' },
+  { file: 'GEMINI.md', host: 'agy', consequence: 'agy loads it next to AGENTS.md, so its text is read twice' },
 ];
 
 /**

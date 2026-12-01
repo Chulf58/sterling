@@ -372,6 +372,29 @@ test('post-update sync on agy: an agy-only project runs sync-agents and stamp-co
   }
 });
 
+// The retained-GEMINI.md notice reaches the OpenCode start-up relay: it never carries agy's size limit.
+test('post-update sync on opencode: a non-agy project with a hand-written GEMINI.md gets the retained notice and no 24,000-byte text', async () => {
+  const { proj, regDb } = agyOnlyProject();
+  mkdirSync(join(proj, '.sterling'));
+  writeFileSync(join(proj, '.sterling', 'config.json'), JSON.stringify({ mode: 'hobby' }));
+  writeFileSync(join(proj, 'AGENTS.md'), `${readFileSync(join(proj, 'AGENTS.md'), 'utf8')}\n${'- **A rule.** Kept as written.\n'.repeat(1_000)}`);
+  writeFileSync(join(proj, 'GEMINI.md'), '# Our own rules\n\nHand-written; not Sterling text.\n');
+  const keys = ['STERLING_REGISTRY_DB', 'STERLING_CLAUDE_PROBE', 'STERLING_AGY_SETUP_DISABLE', 'STERLING_OPENCODE_SETUP_DISABLE'];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  Object.assign(process.env, { STERLING_REGISTRY_DB: regDb, STERLING_CLAUDE_PROBE: 'absent', STERLING_AGY_SETUP_DISABLE: '1', STERLING_OPENCODE_SETUP_DISABLE: '1' });
+  try {
+    const result = await runPostUpdateSteps(repo, proj, runStepSync, 'opencode');
+    assert.ok(readFileSync(join(proj, 'AGENTS.md'), 'utf8').length > 24_000, 'fixture: AGENTS.md is over 24,000 bytes');
+    assert.equal(existsSync(join(proj, '.agents', 'agents', 'conductor', 'agent.md')), false, 'fixture: no agy set up');
+    const retained = result.layer.filter((l) => l.startsWith('⚠ Sterling layer: GEMINI.md'));
+    assert.equal(retained.length, 1, JSON.stringify(result.layer));
+    assert.doesNotMatch(JSON.stringify(result), /24,000|agy cuts|byte limit/);
+  } finally {
+    for (const k of keys) if (saved[k] === undefined) delete process.env[k];
+    else process.env[k] = saved[k];
+  }
+});
+
 // ---------- review fixes: mixed versions, the GEMINI.md root link ----------
 
 // A server from before read-only mode, as its entry point behaves: --capabilities is not a flag it

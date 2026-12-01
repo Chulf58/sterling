@@ -576,6 +576,71 @@ for (const [label, withAgy, size, warns] of [
   });
 }
 
+// The source-tree exemption is from writes and retirement, not from the warning: an agy source
+// checkout over 24,000 bytes gets exactly one, from update (init --update-ensure prints none).
+test('fan-out: a Sterling source tree with agy set up and a 30 KB AGENTS.md gets exactly one size warning, is not retired, and its file is unchanged', async () => {
+  const cwd = scratchCwd();
+  const dir = mkdtempSync(join(tmpdir(), 'sterling-update-agycap-tree-'));
+  try {
+    mkdirSync(join(dir, '.claude-plugin'), { recursive: true });
+    writeFileSync(join(dir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'sterling', version: '0.0.0' }));
+    mkdirSync(join(dir, 'scripts'), { recursive: true });
+    writeFileSync(join(dir, 'scripts', 'architecture-projection.mjs'), '');
+    mkdirSync(join(dir, '.agents', 'agents', 'conductor'), { recursive: true });
+    writeFileSync(join(dir, '.agents', 'agents', 'conductor', 'agent.md'), 'conductor\n');
+    const agents = 'x'.repeat(30_000);
+    writeFileSync(join(dir, 'AGENTS.md'), agents);
+    const { exec, calls } = fakeExec({ behind: 1, changed: ['packages/store/src/index.ts'] });
+    const lines = [];
+    const report = await runUpdate({ cwd, exec, log: (l) => lines.push(l), projects: [{ name: 'Tree', repo_path: dir }], opts: {} });
+    assert.equal(report.exit, 0, lines.join('\n'));
+    const hits = lines.join('\n').split('\n').filter((l) => l.includes('agy cuts each rule file at 24,000 bytes'));
+    assert.equal(hits.length, 1, lines.join('\n'));
+    assert.equal(calls.filter((c) => c.includes(`retire-host-files.mjs --target ${dir}`)).length, 0, 'no retirement in a source tree');
+    assert.equal(readFileSync(join(dir, 'AGENTS.md'), 'utf8'), agents, 'the file is unchanged');
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('fan-out: a registered path that is a file, and a project whose size probe fails (EACCES), neither stop the fan-out nor change an outcome; later projects are still retired', async (t) => {
+  if (process.getuid?.() === 0) return t.skip('root reads through a mode-000 directory');
+  const cwd = scratchCwd();
+  const scratch = mkdtempSync(join(tmpdir(), 'sterling-update-probe-'));
+  const asFile = join(scratch, 'registered-as-file');
+  writeFileSync(asFile, 'x');
+  const denied = join(scratch, 'denied');
+  mkdirSync(join(denied, '.agents'), { recursive: true });
+  writeFileSync(join(denied, 'AGENTS.md'), 'x'.repeat(30_000));
+  chmodSync(join(denied, '.agents'), 0o000);
+  const later = join(scratch, 'later');
+  mkdirSync(join(later, '.agents', 'agents', 'conductor'), { recursive: true });
+  writeFileSync(join(later, '.agents', 'agents', 'conductor', 'agent.md'), 'conductor\n');
+  writeFileSync(join(later, 'AGENTS.md'), 'x'.repeat(30_000));
+  try {
+    const { exec, calls } = fakeExec({ behind: 1, changed: ['packages/store/src/index.ts'] });
+    const lines = [];
+    const report = await runUpdate({ cwd, exec, log: (l) => lines.push(l), projects: [{ name: 'File', repo_path: asFile }, { name: 'Denied', repo_path: denied }, { name: 'Later', repo_path: later }], opts: {} });
+    const log = lines.join('\n');
+    // The file path is refused by the workflow read (ENOTDIR), as before this change: exit 2 comes
+    // from that, and the size probe adds nothing to it. The probe failure of Denied changes nothing.
+    assert.equal(report.exit, 2, log);
+    assert.match(log, /✗ File: REFUSED — workflow settings: ENOTDIR/);
+    assert.match(log, /• Denied: up to date/);
+    assert.match(log, /• Later: up to date/);
+    for (const dir of [denied, later]) assert.ok(calls.some((c) => c.includes(`retire-host-files.mjs --target ${dir}`)), `retired ${dir}\n${calls.join('\n')}`);
+    assert.equal(log.includes('could not check AGENTS.md against agy\'s limit (ENOTDIR'), false, 'a non-directory component is not applicable, not a probe error');
+    assert.match(log, /⚠ Denied: could not check AGENTS\.md against agy's limit \(EACCES\)/);
+    assert.equal(log.split('agy cuts each rule file').length - 1, 1, 'only the project that is set up gets the warning');
+    assert.ok(log.includes('⚠ Later: agy cuts each rule file'), log);
+  } finally {
+    chmodSync(join(denied, '.agents'), 0o755);
+    rmSync(cwd, { recursive: true, force: true });
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 test('fan-out: a Sterling layer refusal (sync-agents exit 2) fails the project and shows the refusal', async () => {
   const cwd = scratchCwd();
   try {
@@ -1417,6 +1482,7 @@ test('authoring role: updating a Sterling source tree whose AGENTS.md plus the l
     const refused = realSync(control);
     assert.equal(refused.status, 0, `control: the layer is written to an ordinary project's AGENTS.md whatever its size:\n${refused.stdout}${refused.stderr}`);
     assert.ok(readFileSync(join(control, 'AGENTS.md'), 'utf8').includes('<!-- sterling:begin generated'), 'control: the layer is in the file');
+    assert.ok(Buffer.byteLength(readFileSync(join(control, 'AGENTS.md'), 'utf8')) > 24_000, 'control: the written file crossed 24,000 bytes');
     assert.doesNotMatch(refused.stdout, /REFUSED|agy cuts/);
 
     const { exec: fake, calls } = fakeExec();

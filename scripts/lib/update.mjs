@@ -1062,15 +1062,18 @@ export async function runUpdate({ cwd, exec = defaultExec, stamp = stampProjects
   // unlink failed is still named.
   const retireAfterWriters = () => {
     for (const p of retireQueue.splice(0)) {
-      if (isSourceTree(p)) continue;
-      const r = exec(nodeBin, [join(cwd, 'scripts', 'retire-host-files.mjs'), '--target', p.repo_path], { cwd });
-      const lines = `${r.stdout ?? ''}`.split('\n').map((l) => l.trim()).filter((l) => /^(⚠ Sterling layer:|Sterling layer: \S+ removed\b)/.test(l));
-      if (lines.length) log(`  • ${p.name}:\n${lines.map((l) => `      ${l}`).join('\n')}`);
-      if (r.status !== 0) {
-        log(`  ✗ ${p.name}: retire-host-files failed (exit ${r.status}): ${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-3).join(' | ')}`);
-        fail(r.status === 2 ? 2 : 1);
+      if (!isSourceTree(p)) {
+        const r = exec(nodeBin, [join(cwd, 'scripts', 'retire-host-files.mjs'), '--target', p.repo_path], { cwd });
+        const lines = `${r.stdout ?? ''}`.split('\n').map((l) => l.trim()).filter((l) => /^(⚠ Sterling layer:|Sterling layer: \S+ removed\b)/.test(l));
+        if (lines.length) log(`  • ${p.name}:\n${lines.map((l) => `      ${l}`).join('\n')}`);
+        if (r.status !== 0) {
+          log(`  ✗ ${p.name}: retire-host-files failed (exit ${r.status}): ${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-3).join(' | ')}`);
+          fail(r.status === 2 ? 2 : 1);
+        }
       }
-      // The one size message (decision ef883e31): a warning, only for a project with agy set up.
+      // The one size message (decision ef883e31): a warning for a project with agy set up, a Sterling
+      // source tree included (its exemption is from writes and retirement, not from this line). Update
+      // owns it for every project, the clone too: init --update-ensure prints none.
       const sizeWarning = agyCapWarning(p.repo_path);
       if (sizeWarning) log(`  ⚠ ${p.name}: ${sizeWarning}`);
     }

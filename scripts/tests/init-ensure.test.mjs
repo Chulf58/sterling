@@ -1024,6 +1024,31 @@ test('init and init --update-ensure on a Sterling source tree leave AGENTS.md an
   }
 });
 
+// The source-tree exemption is from writes, not from the size warning. Standalone init prints it
+// once; under --update-ensure the update run owns it, so init prints none.
+test('init on an agy Sterling source tree with a 30 KB AGENTS.md prints exactly one size warning and leaves the file unchanged; --update-ensure prints none', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sterling-ensure-source-tree-agy-'));
+  try {
+    mkdirSync(join(dir, '.claude-plugin'), { recursive: true });
+    writeFileSync(join(dir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'sterling', version: '0.0.0' }));
+    mkdirSync(join(dir, 'scripts'), { recursive: true });
+    writeFileSync(join(dir, 'scripts', 'architecture-projection.mjs'), '');
+    mkdirSync(join(dir, '.agents', 'agents', 'conductor'), { recursive: true });
+    writeFileSync(join(dir, '.agents', 'agents', 'conductor', 'agent.md'), 'conductor\n');
+    const agents = bigAgents(30_000);
+    writeFileSync(join(dir, 'AGENTS.md'), agents);
+    const standalone = init(dir, FRESH_FLAGS);
+    assert.equal(standalone.code, 0, standalone.stdout + standalone.stderr);
+    assert.equal(agyWarningLines(standalone.stdout + standalone.stderr).length, 1, standalone.stdout);
+    const ensure = init(dir, ['--update-ensure']);
+    assert.equal(ensure.code, 0, ensure.stdout + ensure.stderr);
+    assert.equal(agyWarningLines(ensure.stdout + ensure.stderr).length, 0, ensure.stdout);
+    assert.equal(readFileSync(join(dir, 'AGENTS.md'), 'utf8'), agents, 'AGENTS.md unchanged');
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
 test('init: a pure CLAUDE.md beside a valid AGENTS.md is removed once the layer is verified', () => {
   const dir = mkdtempSync(join(tmpdir(), 'sterling-ensure-'));
   try {

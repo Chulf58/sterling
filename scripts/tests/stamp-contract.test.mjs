@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync, lstatSync, symlinkSync, existsSync } from 'node:fs';
+import { cpSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync, lstatSync, symlinkSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1680,6 +1680,37 @@ test('stampProjects: stale path and source tree are skips, not_migrated fails, H
 });
 
 // The write and safety refusals are failures of that project, read from the structured actions.
+// A planned file whose tracked insertion carries a marker-like line is PLANNED_AGENTS_MD_REFUSED: the
+// real refusal that is left now that size refuses nothing. The scratch root's template puts such a
+// line inside the Domains section that the project is missing.
+test('stampProjects: an insertion carrying an untrusted marker line is PLANNED_AGENTS_MD_REFUSED — nothing written, the insert reported as would_*, classified as a failure', () => {
+  const scratchRoot = mkdtempSync(join(tmpdir(), 'sterling-stamp-root-'));
+  const dir = mkdtempSync(join(tmpdir(), 'sterling-stamp-marker-'));
+  try {
+    cpSync(join(root, 'templates'), join(scratchRoot, 'templates'), { recursive: true });
+    const templatePath = join(scratchRoot, AGENTS_TEMPLATE_REL);
+    const template = readFileSync(templatePath, 'utf8');
+    assert.ok(template.includes('It never removes one.\n'), 'fixture anchor');
+    writeFileSync(templatePath, template.replace('It never removes one.\n', 'It never removes one.\n<!-- sterling:end generated example -->\n'));
+    const agents = readFileSync(templatePath, 'utf8').replace(/\{\{[A-Z_]+\}\}/g, 'x').replace(DOMAINS_SECTION, '');
+    writeFileSync(join(dir, 'AGENTS.md'), agents);
+    const [r] = stampProjects([{ name: 'marker', repo_path: dir }], { repoRoot: scratchRoot, applyInserts: true, warn: () => {} });
+    assert.equal(r.status, 'refused', JSON.stringify(r.actions));
+    assert.equal(readFileSync(join(dir, 'AGENTS.md'), 'utf8'), agents, 'nothing written');
+    const refusal = r.actions.find((a) => a.action === 'PLANNED_AGENTS_MD_REFUSED');
+    assert.ok(refusal, JSON.stringify(r.actions));
+    assert.match(refusal.detail, /names a sterling marker/);
+    assert.ok(r.actions.some((a) => a.action === 'would_insert_section'), 'the unwritten insert is reported as would_*');
+    assert.equal(r.actions.some((a) => a.action === 'section_inserted'), false, 'and not as section_inserted');
+    const failures = stampResultFailures(r);
+    assert.equal(failures.length, 1, JSON.stringify(r.actions));
+    assert.match(failures[0], /^PLANNED_AGENTS_MD_REFUSED AGENTS\.md \(write\) — /);
+  } finally {
+    rmSync(scratchRoot, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('stampProjects: a plan that takes AGENTS.md past 24,000 bytes is written, not refused', () => {
   const f = sectionFixture('api-cap', (agents) => {
     const base = agents.replace(DOMAINS_SECTION, '');
