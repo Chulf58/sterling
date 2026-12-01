@@ -407,12 +407,13 @@ test('post-update sync on opencode: a successful sync stamps the project, relays
   const home = tmp('sterling-agy-oc-home-');
   const bin = join(home, '.opencode', 'bin');
   mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, 'opencode'), '#!/bin/sh\necho 2.0.30\n');
+  const hit = join(home, 'fake-opencode-ran');
+  writeFileSync(join(bin, 'opencode'), `#!/bin/sh\ntouch '${hit}'\necho 2.0.30\n`);
   chmodSync(join(bin, 'opencode'), 0o755);
-  const pathWithoutOpenCode = (process.env.PATH ?? '').split(delimiter).filter((d) => d && !existsSync(join(d, 'opencode'))).join(delimiter);
   const set = {
     STERLING_REGISTRY_DB: regDb, STERLING_CLAUDE_PROBE: 'absent', STERLING_AGY_SETUP_DISABLE: '1',
-    HOME: home, PATH: [bin, pathWithoutOpenCode].join(delimiter),
+    // Prepended, so the fake wins over any real opencode while git and the rest stay reachable.
+    HOME: home, PATH: [bin, process.env.PATH ?? ''].filter(Boolean).join(delimiter),
     XDG_CONFIG_HOME: join(home, '.config'), XDG_CACHE_HOME: join(home, '.cache'), XDG_STATE_HOME: join(home, '.state'), XDG_DATA_HOME: join(home, '.data'),
   };
   const unset = ['STERLING_OPENCODE_SETUP_DISABLE', 'OPENCODE', 'OPENCODE_SESSION_ID', 'OPENCODE_CONFIG_DIR'];
@@ -430,6 +431,7 @@ test('post-update sync on opencode: a successful sync stamps the project, relays
     assert.equal(result.ok, true, result.detail);
     assert.deepEqual(steps, ['sync-agents.mjs', 'stamp-contract.mjs', 'retire-host-files.mjs'], 'stamping ran, then retirement');
     assert.equal(result.drift, false, result.driftOut);
+    assert.ok(existsSync(hit), 'the fake opencode answered the probe, not a real one');
     assert.ok(existsSync(join(proj, '.opencode', 'agents', 'sterling', 'conductor.md')), 'the OpenCode agents were written');
     assert.ok(readFileSync(join(proj, 'AGENTS.md'), 'utf8').length > 24_000, 'fixture: AGENTS.md is over 24,000 bytes');
     assert.equal(existsSync(join(proj, '.agents', 'agents', 'conductor', 'agent.md')), false, 'fixture: no agy set up');

@@ -1073,7 +1073,9 @@ export async function runUpdate({ cwd, exec = defaultExec, stamp = stampProjects
       }
       // The one size message (decision ef883e31): a warning for a project with agy set up, a Sterling
       // source tree included (its exemption is from writes and retirement, not from this line). The
-      // running clone is left to warnCloneSize, so it is never warned twice.
+      // running clone is left to warnCloneSize, so it is never warned twice. Accepted residual: the
+      // match is lexical, so a clone passed as --target through a symlink alias is warned twice
+      // (a hand-built path alias; the cost is one duplicate warning line).
       if (normPath(p.repo_path) === normPath(cwd)) continue;
       const sizeWarning = agyCapWarning(p.repo_path);
       if (sizeWarning) log(`  ⚠ ${p.name}: ${sizeWarning}`);
