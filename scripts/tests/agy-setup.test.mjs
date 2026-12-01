@@ -408,7 +408,7 @@ test('post-update sync on opencode: a successful sync stamps the project, relays
   const bin = join(home, '.opencode', 'bin');
   mkdirSync(bin, { recursive: true });
   const hit = join(home, 'fake-opencode-ran');
-  writeFileSync(join(bin, 'opencode'), `#!/bin/sh\ntouch '${hit}'\necho 2.0.30\n`);
+  writeFileSync(join(bin, 'opencode'), '#!/bin/sh\ntouch "$HOME/fake-opencode-ran"\necho 2.0.30\n');
   chmodSync(join(bin, 'opencode'), 0o755);
   const set = {
     STERLING_REGISTRY_DB: regDb, STERLING_CLAUDE_PROBE: 'absent', STERLING_AGY_SETUP_DISABLE: '1',
